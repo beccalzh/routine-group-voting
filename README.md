@@ -31,7 +31,7 @@
    - 「自動回應訊息」和「加入好友的歡迎訊息」關掉（改由 bot 回覆）。
 4. 在同一個 Provider 下建立 **LINE Login** channel：
    - 抄下 **Channel ID**。
-   - LIFF 分頁新增 LIFF app：Size 選 Full，Endpoint URL 填 GitHub Pages 網址（例如 `https://beccalzh.github.io/routine-group-voting/`），Scopes 勾 `openid`、`profile`，Bot link feature 選 On (Aggressive)。抄下 **LIFF ID**。
+   - LIFF 分頁新增 LIFF app：Size 選 Full，Endpoint URL 填 GitHub Pages 網址：`https://beccalzh.github.io/routine-group-voting/docs/`，Scopes 勾 `openid`、`profile`，Bot link feature 選 On (Aggressive)。抄下 **LIFF ID**。
    - 把 channel 狀態從 Developing 改成 **Published**，不然只有你自己能登入。
    - Basic settings 的 Linked LINE Official Account 選步驟 2 的官方帳號。
 5. 在 Supabase（invite-bot 專案）→ Edge Functions → Secrets 新增：
