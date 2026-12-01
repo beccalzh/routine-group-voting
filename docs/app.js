@@ -206,7 +206,9 @@
         <div class="vote-buttons ${opts.length === 3 ? "three" : ""}">
           ${opts.map((c) => `<button class="vote-btn ${c} ${mine === c ? "on" : ""}" data-choice="${c}" ${e.is_open ? "" : "disabled"}>${choiceLabel[c]}</button>`).join("")}
         </div>
-        ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">` : ""}
+        ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言給主揪（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">
+        <button class="btn line" id="submitBtn" style="margin-top:10px" ${mine ? "" : "disabled"}>${mine ? "更新回覆" : "送出"}</button>
+        <div class="muted small" style="margin-top:6px">送出後主揪會收到 LINE 通知</div>` : (d.mine?.note ? `<div class="muted small">留言：${esc(d.mine.note)}</div>` : "")}
       </div>
       <div class="card">
         <div class="stats">
@@ -224,19 +226,29 @@
         ${d.canManage ? `<a class="btn ghost" href="?e=${esc(e.slug)}&manage=1" data-nav="e=${esc(e.slug)}&manage=1">主揪管理</a>` : ""}
         <a class="btn ghost" href="./" data-nav="">回我的活動台</a>
       </div>`;
+    let picked = mine || null;
+    const submit = document.getElementById("submitBtn");
     $app.querySelectorAll("[data-choice]").forEach((b) => {
-      b.onclick = async () => {
-        $app.querySelectorAll("[data-choice]").forEach((x) => (x.disabled = true));
-        try {
-          await api("vote", { slug, choice: b.dataset.choice, note: document.getElementById("note")?.value || null });
-          toast(`已回覆：${choiceLabel[b.dataset.choice]}`);
-          await pageEvent(slug);
-        } catch (err) {
-          toast(err.message);
-          $app.querySelectorAll("[data-choice]").forEach((x) => (x.disabled = !e.is_open));
-        }
+      b.onclick = () => {
+        picked = b.dataset.choice;
+        $app.querySelectorAll("[data-choice]").forEach((x) => x.classList.toggle("on", x === b));
+        if (submit) submit.disabled = false;
       };
     });
+    if (submit) submit.onclick = async () => {
+      if (!picked) return toast("請先選擇參加或不參加");
+      submit.disabled = true;
+      submit.textContent = "送出中…";
+      try {
+        await api("vote", { slug, choice: picked, note: document.getElementById("note")?.value || null });
+        toast(`已送出：${choiceLabel[picked]}`);
+        await pageEvent(slug);
+      } catch (err) {
+        toast(err.message);
+        submit.disabled = false;
+        submit.textContent = mine ? "更新回覆" : "送出";
+      }
+    };
     document.getElementById("shareBtn").onclick = () =>
       copy(`【${e.title}】${e.starts_at ? fmt(e.starts_at) + " " : ""}\n${fmt(e.vote_deadline)} 前請投票：\n${shareUrl(`e=${e.slug}`)}`);
   }

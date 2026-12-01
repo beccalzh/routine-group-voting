@@ -79,6 +79,46 @@ async function canManage(ev: { creator_id: string; group_id: string }, uid: stri
   return role === "owner" || role === "admin";
 }
 
+// Tell the organizer (via the LINE bot) that someone replied. Best effort: never fails the vote.
+async function notifyOrganizer(ev: Record<string, unknown>, uid: string, choice: string, note: string | null) {
+  try {
+    await pushToOrganizer(ev, uid, choice, note);
+  } catch (e) {
+    console.error("notify error", e);
+  }
+}
+
+async function pushToOrganizer(ev: Record<string, unknown>, uid: string, choice: string, note: string | null) {
+  const token = env("VOTE_LINE_ACCESS_TOKEN");
+  if (!token || ev.creator_id === uid) return;
+  const r = await sql`
+    select i.provider_uid as line_uid, u.line_friend
+    from voting.identities i join voting.users u on u.id = i.user_id
+    where i.user_id = ${ev.creator_id as string} and i.provider = 'line'`;
+  if (!r.length || !r[0].line_friend) return;
+  const [voter] = await sql`select display_name from voting.users where id = ${uid}`;
+  const [c] = await sql`
+    select count(*) filter (where choice = 'yes')::int as yes,
+           coalesce(sum(plus_count) filter (where choice = 'yes'), 0)::int as plus
+    from voting.votes where event_id = ${ev.id as string}`;
+  const label = ({ yes: "參加", no: "不參加", maybe: "可能" } as Record<string, string>)[choice];
+  const liff = env("VOTE_LIFF_ID");
+  const link = liff ? `\nhttps://liff.line.me/${liff}?e=${ev.slug}&manage=1` : "";
+  const text = `【${ev.title}】\n${voter?.display_name ?? "有人"} 回覆：${label}` +
+    (note ? `\n留言：${note}` : "") + `\n目前 ${c.yes + c.plus} 人參加${link}`;
+  try {
+    const res = await fetch("https://api.line.me/v2/bot/message/push", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ to: r[0].line_uid, messages: [{ type: "text", text: text.slice(0, 4900) }] }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) console.error("push failed", res.status, await res.text());
+  } catch (e) {
+    console.error("push error", e);
+  }
+}
+
 type Handler = (p: Record<string, unknown>, uid: string | null) => Promise<unknown>;
 
 const actions: Record<string, Handler> = {
@@ -235,6 +275,7 @@ const actions: Record<string, Handler> = {
       if (String((e as Error).message).includes("VOTING_CLOSED")) throw new HttpError(409, "投票已截止");
       throw e;
     }
+    await notifyOrganizer(ev, uid!, choice, note);
     return { ok: true };
   },
 
