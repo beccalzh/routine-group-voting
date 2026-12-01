@@ -1,0 +1,302 @@
+// vote-api: JSON API for the voting website.
+// POST { action, ...params } with header Authorization: Bearer <session token>.
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { env, randomCode, signSession, sql, upsertLineUser, verifySession } from "./shared.ts";
+
+const ALLOWED_ORIGINS = env("VOTE_ALLOWED_ORIGINS").split(",").map((s) => s.trim()).filter(Boolean);
+
+function cors(req: Request): Record<string, string> {
+  const origin = req.headers.get("origin") ?? "";
+  const allow = ALLOWED_ORIGINS.length === 0 || ALLOWED_ORIGINS.includes(origin) ? origin || "*" : ALLOWED_ORIGINS[0];
+  return {
+    "Access-Control-Allow-Origin": allow,
+    "Access-Control-Allow-Headers": "authorization, content-type, x-client-info, apikey, x-session",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Vary": "Origin",
+  };
+}
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+const need = (cond: unknown, status: number, msg: string) => {
+  if (!cond) throw new HttpError(status, msg);
+};
+const str = (v: unknown, max: number, required = false): string | null => {
+  if (v === undefined || v === null || v === "") {
+    need(!required, 400, "缺少必要欄位");
+    return null;
+  }
+  need(typeof v === "string", 400, "欄位格式錯誤");
+  const s = (v as string).trim();
+  need(s.length <= max, 400, "文字太長");
+  need(!required || s.length > 0, 400, "缺少必要欄位");
+  return s || null;
+};
+const time = (v: unknown, required = false): string | null => {
+  const s = str(v, 40, required);
+  if (!s) return null;
+  need(!Number.isNaN(Date.parse(s)), 400, "時間格式錯誤");
+  return new Date(s).toISOString();
+};
+
+async function verifyLineIdToken(idToken: string) {
+  const channelId = env("VOTE_LINE_LOGIN_CHANNEL_ID");
+  need(channelId, 500, "伺服器尚未設定 LINE Login");
+  const res = await fetch("https://api.line.me/oauth2/v2.1/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ id_token: idToken, client_id: channelId }),
+  });
+  need(res.ok, 401, "LINE 登入驗證失敗，請重新登入");
+  const p = await res.json();
+  return { sub: p.sub as string, name: (p.name as string) || "LINE 使用者", picture: (p.picture as string) || null };
+}
+
+async function membership(groupId: string, uid: string) {
+  const r = await sql`select role from voting.group_members where group_id = ${groupId} and user_id = ${uid}`;
+  return (r[0]?.role as string | undefined) ?? null;
+}
+
+async function loadEvent(slug: string) {
+  const r = await sql`
+    select e.*, g.name as group_name, g.invite_code as group_code,
+           (not e.cancelled and now() < e.vote_deadline) as is_open,
+           u.display_name as creator_name
+    from voting.events e
+    join voting.groups g on g.id = e.group_id
+    join voting.users u on u.id = e.creator_id
+    where e.slug = ${slug}`;
+  need(r.length, 404, "找不到這個活動");
+  return r[0];
+}
+
+async function canManage(ev: { creator_id: string; group_id: string }, uid: string) {
+  if (ev.creator_id === uid) return true;
+  const role = await membership(ev.group_id, uid);
+  return role === "owner" || role === "admin";
+}
+
+type Handler = (p: Record<string, unknown>, uid: string | null) => Promise<unknown>;
+
+const actions: Record<string, Handler> = {
+  async login(p) {
+    const idToken = str(p.idToken, 4000, true)!;
+    const line = await verifyLineIdToken(idToken);
+    const uid = await upsertLineUser(line.sub, line.name, line.picture);
+    const token = await signSession(uid);
+    const [user] = await sql`select id, display_name, avatar_url, line_friend from voting.users where id = ${uid}`;
+    return { token, user };
+  },
+
+  async me(_p, uid) {
+    need(uid, 401, "請先登入");
+    const [user] = await sql`select id, display_name, avatar_url, line_friend from voting.users where id = ${uid}`;
+    need(user, 401, "請重新登入");
+    const events = await sql`
+      select e.slug, e.title, e.location, e.starts_at, e.vote_deadline, e.cancelled,
+             (not e.cancelled and now() < e.vote_deadline) as is_open,
+             g.name as group_name, (e.creator_id = ${uid}) as is_mine,
+             v.choice as my_choice,
+             (select count(*) from voting.votes x where x.event_id = e.id and x.choice = 'yes')::int as yes_count,
+             (select coalesce(sum(x.plus_count),0) from voting.votes x where x.event_id = e.id and x.choice = 'yes')::int as plus_total
+      from voting.events e
+      join voting.group_members m on m.group_id = e.group_id and m.user_id = ${uid}
+      join voting.groups g on g.id = e.group_id
+      left join voting.votes v on v.event_id = e.id and v.user_id = ${uid}
+      where e.vote_deadline > now() - interval '60 days'
+      order by e.vote_deadline asc
+      limit 200`;
+    const groups = await sql`
+      select g.id, g.name, g.invite_code, m.role,
+             (select count(*) from voting.group_members x where x.group_id = g.id)::int as member_count
+      from voting.groups g join voting.group_members m on m.group_id = g.id and m.user_id = ${uid}
+      order by g.created_at desc`;
+    return { user, events, groups };
+  },
+
+  async createGroup(p, uid) {
+    need(uid, 401, "請先登入");
+    const name = str(p.name, 60, true)!;
+    return await sql.begin(async (tx) => {
+      const [g] = await tx`
+        insert into voting.groups (name, invite_code, owner_id)
+        values (${name}, ${randomCode(8)}, ${uid}) returning id, name, invite_code`;
+      await tx`insert into voting.group_members (group_id, user_id, role) values (${g.id}, ${uid}, 'owner')`;
+      return { group: g };
+    });
+  },
+
+  async group(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`select id, name, invite_code, owner_id, join_policy from voting.groups where invite_code = ${code}`;
+    need(r.length, 404, "找不到這個群組");
+    const g = r[0];
+    const role = await membership(g.id, uid!);
+    const members = role
+      ? await sql`
+          select u.display_name, u.avatar_url, m.role from voting.group_members m
+          join voting.users u on u.id = m.user_id where m.group_id = ${g.id} order by m.joined_at`
+      : [];
+    const events = role
+      ? await sql`
+          select slug, title, starts_at, vote_deadline, (not cancelled and now() < vote_deadline) as is_open
+          from voting.events where group_id = ${g.id} order by vote_deadline desc limit 50`
+      : [];
+    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, role, members, events };
+  },
+
+  async joinGroup(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`select id, join_policy from voting.groups where invite_code = ${code}`;
+    need(r.length, 404, "找不到這個群組");
+    await sql`insert into voting.group_members (group_id, user_id) values (${r[0].id}, ${uid}) on conflict do nothing`;
+    return { ok: true };
+  },
+
+  async createEvent(p, uid) {
+    need(uid, 401, "請先登入");
+    const groupId = str(p.groupId, 40, true)!;
+    const role = await membership(groupId, uid!);
+    need(role, 403, "你不是這個群組的成員");
+    const title = str(p.title, 80, true)!;
+    const deadline = time(p.voteDeadline, true)!;
+    need(Date.parse(deadline) > Date.now(), 400, "截止時間必須在未來");
+    const startsAt = time(p.startsAt);
+    const [e] = await sql`
+      insert into voting.events (group_id, creator_id, slug, title, description, location, starts_at, vote_deadline, allow_maybe, template_of)
+      values (${groupId}, ${uid}, ${randomCode(8)}, ${title}, ${str(p.description, 1000)}, ${str(p.location, 120)},
+              ${startsAt}, ${deadline}, ${p.allowMaybe === true},
+              ${str(p.templateOf, 40)})
+      returning slug`;
+    return { slug: e.slug };
+  },
+
+  async event(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    const role = await membership(ev.group_id, uid!);
+    const manage = await canManage(ev, uid!);
+    const votes = await sql`
+      select u.display_name, u.avatar_url, v.choice, v.plus_count, v.note, v.updated_at, (v.user_id = ${uid}) as is_me
+      from voting.votes v join voting.users u on u.id = v.user_id
+      where v.event_id = ${ev.id} order by v.updated_at`;
+    const mine = votes.find((v) => v.is_me) ?? null;
+    const counts = { yes: 0, no: 0, maybe: 0, plus: 0 };
+    for (const v of votes) {
+      counts[v.choice as "yes" | "no" | "maybe"]++;
+      if (v.choice === "yes") counts.plus += v.plus_count;
+    }
+    let notVoted: unknown[] = [];
+    if (manage) {
+      notVoted = await sql`
+        select u.display_name from voting.group_members m join voting.users u on u.id = m.user_id
+        where m.group_id = ${ev.group_id}
+          and not exists (select 1 from voting.votes v where v.event_id = ${ev.id} and v.user_id = m.user_id)
+        order by u.display_name`;
+    }
+    return {
+      event: {
+        id: ev.id, slug: ev.slug, title: ev.title, description: ev.description, location: ev.location,
+        starts_at: ev.starts_at, vote_deadline: ev.vote_deadline, cancelled: ev.cancelled, is_open: ev.is_open,
+        allow_maybe: ev.allow_maybe, group_id: ev.group_id, group_name: ev.group_name,
+        group_code: role ? ev.group_code : null, creator_name: ev.creator_name,
+      },
+      isMember: !!role,
+      canManage: manage,
+      counts,
+      mine,
+      // Names are shown to group members; anyone with the link becomes a member when they vote.
+      votes: role ? votes : [],
+      notVoted,
+    };
+  },
+
+  async vote(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    const choice = str(p.choice, 10, true)!;
+    need(["yes", "no"].includes(choice) || (choice === "maybe" && ev.allow_maybe), 400, "無效的選項");
+    need(ev.is_open, 409, "投票已截止");
+    const note = str(p.note, 100);
+    try {
+      await sql.begin(async (tx) => {
+        await tx`insert into voting.group_members (group_id, user_id) values (${ev.group_id}, ${uid}) on conflict do nothing`;
+        await tx`
+          insert into voting.votes (event_id, user_id, choice, note)
+          values (${ev.id}, ${uid}, ${choice}, ${note})
+          on conflict (event_id, user_id) do update set choice = excluded.choice, note = excluded.note`;
+      });
+    } catch (e) {
+      if (String((e as Error).message).includes("VOTING_CLOSED")) throw new HttpError(409, "投票已截止");
+      throw e;
+    }
+    return { ok: true };
+  },
+
+  async updateEvent(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以修改");
+    const title = str(p.title, 80, true)!;
+    const deadline = time(p.voteDeadline, true)!;
+    await sql`
+      update voting.events set title = ${title}, description = ${str(p.description, 1000)},
+        location = ${str(p.location, 120)}, starts_at = ${time(p.startsAt)}, vote_deadline = ${deadline},
+        allow_maybe = ${p.allowMaybe === true}
+      where id = ${ev.id}`;
+    return { ok: true };
+  },
+
+  async closeNow(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以截止");
+    await sql`update voting.events set vote_deadline = least(vote_deadline, now()) where id = ${ev.id}`;
+    return { ok: true };
+  },
+
+  async setCancelled(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以取消活動");
+    await sql`update voting.events set cancelled = ${p.cancelled === true} where id = ${ev.id}`;
+    return { ok: true };
+  },
+
+  async deleteEvent(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以刪除");
+    await sql`delete from voting.events where id = ${ev.id}`;
+    return { ok: true };
+  },
+};
+
+Deno.serve(async (req) => {
+  const headers = { ...cors(req), "Content-Type": "application/json; charset=utf-8" };
+  if (req.method === "OPTIONS") return new Response("ok", { headers });
+  if (req.method !== "POST") return new Response(JSON.stringify({ error: "POST only" }), { status: 405, headers });
+  try {
+    const body = await req.json().catch(() => ({}));
+    const action = actions[body?.action];
+    need(action, 400, "未知的操作");
+    const auth = req.headers.get("x-session") ?? "";
+    const uid = await verifySession(auth || null);
+    if (uid) {
+      const exists = await sql`select 1 from voting.users where id = ${uid}`;
+      if (!exists.length) throw new HttpError(401, "請重新登入");
+    }
+    const result = await action(body, uid);
+    return new Response(JSON.stringify(result), { headers });
+  } catch (e) {
+    const status = e instanceof HttpError ? e.status : 500;
+    if (status === 500) console.error(e);
+    const msg = e instanceof HttpError ? e.message : "伺服器錯誤，請稍後再試";
+    return new Response(JSON.stringify({ error: msg }), { status, headers });
+  }
+});
