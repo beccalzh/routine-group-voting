@@ -89,6 +89,8 @@ async function notifyOrganizer(ev: Record<string, unknown>, uid: string, choice:
 }
 
 async function pushToOrganizer(ev: Record<string, unknown>, uid: string, choice: string, note: string | null) {
+  // Off by default (organizer asked not to be notified). Set secret VOTE_NOTIFY_ORGANIZER=on to enable.
+  if (env("VOTE_NOTIFY_ORGANIZER") !== "on") return;
   const token = env("VOTE_LINE_ACCESS_TOKEN");
   if (!token || ev.creator_id === uid) return;
   const r = await sql`

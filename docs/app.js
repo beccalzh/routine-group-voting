@@ -246,9 +246,8 @@
         <div class="vote-buttons ${opts.length === 3 ? "three" : ""}">
           ${opts.map((c) => `<button class="vote-btn ${c} ${mine === c ? "on" : ""}" data-choice="${c}" ${e.is_open ? "" : "disabled"}>${choiceLabel[c]}</button>`).join("")}
         </div>
-        ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言給主揪（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">
-        <button class="btn line" id="submitBtn" style="margin-top:10px" ${mine ? "" : "disabled"}>${mine ? "更新回覆" : "送出"}</button>
-        <div class="muted small" style="margin-top:6px">送出後主揪會收到 LINE 通知</div>` : (d.mine?.note ? `<div class="muted small">留言：${esc(d.mine.note)}</div>` : "")}
+        ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">
+        <button class="btn line" id="submitBtn" style="margin-top:10px" ${mine ? "" : "disabled"}>${mine ? "更新回覆" : "送出"}</button>` : (d.mine?.note ? `<div class="muted small">留言：${esc(d.mine.note)}</div>` : "")}
       </div>
       <div class="card">
         <div class="stats">
