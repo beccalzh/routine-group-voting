@@ -83,18 +83,58 @@
     return body;
   }
 
+  // ---------- deep links ----------
+  // A shared link (https://liff.line.me/<LIFF_ID>?e=<slug>) can arrive as ?liff.state=... and
+  // the LINE login round trip can drop the query. Remember the page the person was opening and
+  // send them back there after login.
+  const ROUTE_KEY = "rgv_pending_route";
+  const ROUTE_PARAMS = ["e", "g", "new", "manage", "group", "from", "tab"];
+  function routeQuery(search) {
+    const src = new URLSearchParams(search);
+    const out = new URLSearchParams();
+    for (const k of ROUTE_PARAMS) if (src.has(k)) out.set(k, src.get(k));
+    return out.toString();
+  }
+  function stateQuery() {
+    const st = params().get("liff.state");
+    if (!st) return "";
+    const q = st.includes("?") ? st.slice(st.indexOf("?") + 1) : st.replace(/^\//, "");
+    return routeQuery(q);
+  }
+  function rememberRoute(q) {
+    if (q) localStorage.setItem(ROUTE_KEY, JSON.stringify({ q, t: Date.now() }));
+  }
+  function restoreRoute() {
+    const current = routeQuery(location.search);
+    let q = current || stateQuery();
+    if (!q) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(ROUTE_KEY) || "null");
+        if (saved && Date.now() - saved.t < 15 * 60e3) q = saved.q;
+      } catch { /* ignore */ }
+    }
+    localStorage.removeItem(ROUTE_KEY);
+    if (q !== routeQuery(location.search) || location.search.includes("liff.") || location.search.includes("code=")) {
+      history.replaceState(null, "", location.pathname + (q ? "?" + q : ""));
+    }
+  }
+  function lineLogin() {
+    rememberRoute(routeQuery(location.search) || stateQuery());
+    liff.login({ redirectUri: location.origin + location.pathname });
+  }
+
   // ---------- auth ----------
   async function login(force = false) {
     if (!force && localStorage.getItem(TOKEN_KEY)) return true;
     if (!window.liff || !CFG.LIFF_ID) return false;
     if (!liff.isLoggedIn()) {
-      liff.login({ redirectUri: location.href });
+      lineLogin();
       return false; // page navigates away
     }
     const idToken = liff.getIDToken();
     if (!idToken) {
       liff.logout();
-      liff.login({ redirectUri: location.href });
+      lineLogin();
       return false;
     }
     try {
@@ -105,7 +145,7 @@
     } catch (e) {
       // ID token expired: get a fresh one
       liff.logout();
-      liff.login({ redirectUri: location.href });
+      lineLogin();
       return false;
     }
   }
@@ -129,7 +169,7 @@
         ${oa ? `<a class="btn ghost" href="${oa}">加官方帳號好友，接收截止提醒</a>` : ""}
       </div>`;
     const b = document.getElementById("loginBtn");
-    if (b) b.onclick = () => liff.login({ redirectUri: location.href });
+    if (b) b.onclick = () => lineLogin();
   }
 
   // ---------- pages ----------
@@ -442,6 +482,7 @@
         console.error(e);
       }
     }
+    restoreRoute();
     route();
   }
   start();
