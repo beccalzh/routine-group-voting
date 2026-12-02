@@ -1,5 +1,5 @@
 // vote-line-webhook: Messaging API webhook for the voting LINE Official Account.
-// follow   -> greet with a "建立我的主控台" button (account is created only when tapped)
+// follow   -> greet with a "建立我的活動台" button (account is created only when tapped)
 // postback -> action=create: create the account, reply with the dashboard link
 // unfollow -> mark as not a friend (no reminders)
 // message  -> dashboard button if the account exists, otherwise the create button
@@ -30,11 +30,11 @@ async function lineApi(path: string, body?: unknown) {
 function createMessage(text: string) {
   return {
     type: "template",
-    altText: `${text} 點「建立我的主控台」開始使用。`,
+    altText: `${text} 點「建立我的活動台」開始使用。`,
     template: {
       type: "buttons",
       text: text.slice(0, 160),
-      actions: [{ type: "postback", label: "建立我的主控台", data: "action=create", displayText: "建立我的主控台" }],
+      actions: [{ type: "postback", label: "建立我的活動台", data: "action=create", displayText: "建立我的活動台" }],
     },
   };
 }
@@ -48,11 +48,11 @@ function dashboardMessage(text: string) {
   const uri = `https://liff.line.me/${LIFF_ID}`;
   return {
     type: "template",
-    altText: `${text} 進入我的主控台：${uri}`,
+    altText: `${text} 進入我的活動台：${uri}`,
     template: {
       type: "buttons",
       text: text.slice(0, 160),
-      actions: [{ type: "uri", label: "進入我的主控台", uri }],
+      actions: [{ type: "uri", label: "進入我的活動台", uri }],
     },
   };
 }
@@ -87,10 +87,10 @@ Deno.serve(async (req) => {
         const p = await profile(userId);
         if (await existingUser(userId)) {
           await upsertLineUser(userId, p.displayName, p.pictureUrl, true);
-          await reply(ev.replyToken, [dashboardMessage(`歡迎回來 ${p.displayName}！你的主控台還在，點下面進入。`)]);
+          await reply(ev.replyToken, [dashboardMessage(`歡迎回來 ${p.displayName}！你的活動台還在，點下面進入。`)]);
         } else {
           await reply(ev.replyToken, [
-            createMessage(`嗨 ${p.displayName}！點下面的按鈕建立你的主控台，之後主揪開的活動投票都會出現在這裡。`),
+            createMessage(`嗨 ${p.displayName}！點下面的按鈕建立你的活動台，之後主揪開的活動投票都會出現在這裡。`),
           ]);
         }
       } else if (ev.type === "postback" && userId && ev.replyToken) {
@@ -98,7 +98,7 @@ Deno.serve(async (req) => {
           const p = await profile(userId);
           await upsertLineUser(userId, p.displayName, p.pictureUrl, true);
           await reply(ev.replyToken, [
-            dashboardMessage(`${p.displayName} 的主控台建立好了！點下面進入，查看正在進行的投票。`),
+            dashboardMessage(`${p.displayName} 的活動台建立好了！點下面進入，查看正在進行的投票。`),
           ]);
         }
       } else if (ev.type === "unfollow" && userId) {
@@ -109,9 +109,9 @@ Deno.serve(async (req) => {
         const p = await profile(userId);
         if (await existingUser(userId)) {
           await upsertLineUser(userId, p.displayName, p.pictureUrl, true);
-          await reply(ev.replyToken, [dashboardMessage("點下面的按鈕進入你的主控台，查看正在進行的投票。")]);
+          await reply(ev.replyToken, [dashboardMessage("點下面的按鈕進入你的活動台，查看正在進行的投票。")]);
         } else {
-          await reply(ev.replyToken, [createMessage("你還沒有主控台，點下面的按鈕建立一個。")]);
+          await reply(ev.replyToken, [createMessage("你還沒有活動台，點下面的按鈕建立一個。")]);
         }
       }
     } catch (e) {
