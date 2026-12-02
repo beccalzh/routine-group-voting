@@ -1,5 +1,5 @@
 // 揪團投票 — single-page app (no build step). Routes use query params so LIFF links work:
-//   ?             我的活動台
+//   ?             我的主控台
 //   ?e=<slug>     活動投票頁        ?e=<slug>&manage=1  活動管理
 //   ?g=<code>     群組頁 / 加入群組  ?new=1[&group=<id>][&from=<slug>]  建立活動
 (() => {
@@ -202,7 +202,7 @@
         </div></a>`;
     };
     $app.innerHTML = `
-      <div class="row"><h1>我的活動台</h1><span class="row" style="gap:6px"><a class="btn small ghost" href="?newpoll=1" data-nav="newpoll=1">＋ 選日期</a><a class="btn small" href="?new=1" data-nav="new=1">＋ 開活動</a></span></div>
+      <div class="row"><h1>我的主控台</h1><span class="row" style="gap:6px"><a class="btn small ghost" href="?newpoll=1" data-nav="newpoll=1">＋ 選日期</a><a class="btn small" href="?new=1" data-nav="new=1">＋ 開活動</a></span></div>
       ${me.line_friend ? "" : CFG.LINE_OA_ID ? `<div class="notice">加 <a href="https://line.me/R/ti/p/${encodeURIComponent(CFG.LINE_OA_ID)}">官方帳號</a> 好友，截止前才收得到提醒。</div>` : ""}
       <div class="tabs">
         ${[["open", "進行中"], ["closed", "已截止"], ["mine", "我主揪的"]]
@@ -270,7 +270,7 @@
         <button class="btn ghost" id="shareBtn">複製這個活動的投票連結</button>
         ${e.group_code ? `<button class="btn ghost" id="shareGroupBtn">複製群組連結</button>` : ""}
         ${d.canManage ? `<a class="btn ghost" href="?e=${esc(e.slug)}&manage=1" data-nav="e=${esc(e.slug)}&manage=1">主揪管理</a>` : ""}
-        <a class="btn ghost" href="./" data-nav="">回我的活動台</a>
+        <a class="btn ghost" href="./" data-nav="">回我的主控台</a>
       </div>`;
     let picked = mine || null;
     const submit = document.getElementById("submitBtn");
@@ -507,7 +507,7 @@
       $app.innerHTML = `<div class="hero"><h1>${esc(d.group.name)}</h1>
         <p class="muted">這個群組已刪除（封存中），${fmt(until.toISOString())} 前都可以復原。</p></div>
         <div class="stack"><button class="btn line" id="restoreBtn">復原群組</button>
-        <a class="btn ghost" href="./" data-nav="">回我的活動台</a></div>`;
+        <a class="btn ghost" href="./" data-nav="">回我的主控台</a></div>`;
       document.getElementById("restoreBtn").onclick = async () => {
         try { await api("restoreGroup", { code }); toast("已復原"); pageGroup(code); } catch (err) { toast(err.message); }
       };
@@ -544,7 +544,7 @@
         ${d.isOwner ? `
           <button class="btn danger" id="delGroupBtn">刪除群組</button>
           <div id="delGroupBox" class="stack" hidden>
-            <div class="notice">刪除後，群組和裡面的活動、日期投票會從所有人的活動台消失。30 天內你可以在活動台的「已刪除的群組」復原，之後就會永久刪除。</div>
+            <div class="notice">刪除後，群組和裡面的活動、日期投票會從所有人的主控台消失。30 天內你可以在主控台的「已刪除的群組」復原，之後就會永久刪除。</div>
             <label for="delGroupName">請輸入群組名稱「${esc(d.group.name)}」確認</label>
             <input id="delGroupName" autocomplete="off">
             <button class="btn danger" id="delGroupConfirm" disabled>確認刪除</button>
@@ -696,7 +696,7 @@
         ${x.group_code ? `<button class="btn ghost" id="shareGroup">複製群組連結</button>` : ""}
         ${d.canManage ? `<button class="btn ghost" id="togglePoll">${x.closed ? "重新開放選日期" : "截止選日期"}</button>
           <button class="btn danger" id="delPoll">刪除這個日期投票</button>` : ""}
-        <a class="btn ghost" href="./" data-nav="">回我的活動台</a>
+        <a class="btn ghost" href="./" data-nav="">回我的主控台</a>
       </div>`;
     $app.querySelectorAll("[data-opt]").forEach((b) => (b.onclick = () => {
       const id = b.dataset.opt;
@@ -747,7 +747,7 @@
       }
       renderWho();
     } catch (err) {
-      $app.innerHTML = `<div class="empty">${esc(err.message)}</div><a class="btn ghost" href="./" data-nav="">回我的活動台</a>`;
+      $app.innerHTML = `<div class="empty">${esc(err.message)}</div><a class="btn ghost" href="./" data-nav="">回我的主控台</a>`;
     }
   }
 
