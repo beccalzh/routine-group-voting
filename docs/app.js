@@ -238,6 +238,7 @@
         ${e.cancelled ? `<div class="notice">這個活動已取消</div>` : ""}
         ${e.starts_at ? `<div>🗓 ${fmt(e.starts_at)}</div>` : ""}
         ${e.location ? `<div>📍 ${esc(e.location)}</div>` : ""}
+        ${e.fee_amount ? `<div>💰 每人 ${Number(e.fee_amount).toLocaleString()} 元</div>` : ""}
         ${e.description ? `<p style="white-space:pre-wrap">${esc(e.description)}</p>` : ""}
         <div class="countdown ${e.is_open && l.soon ? "soon" : ""}">${e.is_open ? `${l.text}（${fmt(e.vote_deadline)}）` : `投票已於 ${fmt(e.vote_deadline)} 截止`}</div>
       </div>
@@ -249,6 +250,7 @@
         ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">
         <button class="btn line" id="submitBtn" style="margin-top:10px" ${mine ? "" : "disabled"}>${mine ? "更新回覆" : "送出"}</button>` : (d.mine?.note ? `<div class="muted small">留言：${esc(d.mine.note)}</div>` : "")}
       </div>
+      ${transferCard(e, d.mine)}
       <div class="card">
         <div class="stats">
           <div class="stat"><b>${d.counts.yes + d.counts.plus}</b><span class="muted small">參加</span></div>
@@ -288,9 +290,44 @@
         submit.textContent = mine ? "更新回覆" : "送出";
       }
     };
+    bindTransfer(slug, () => pageEvent(slug));
     const sb = document.getElementById("shareBtn");
     if (sb) sb.onclick = () =>
       copy(`【${e.group_name}】新活動「${e.title}」${e.starts_at ? " " + fmt(e.starts_at) : ""}\n${fmt(e.vote_deadline)} 前請進群組投票：\n${shareUrl(`g=${e.group_code}`)}`);
+  }
+
+  function transferCard(e, mine) {
+    if (!e.has_bank) return "";
+    if (mine?.choice !== "yes" || !e.bank_account) {
+      return `<div class="card"><div class="title">轉帳</div><div class="muted small" style="margin-top:6px">回覆「參加」後會顯示主揪的轉帳帳號。</div></div>`;
+    }
+    const status = mine.pay_confirmed
+      ? `<span class="pill yes">主揪已確認收款</span>`
+      : mine.pay_last5
+      ? `<span class="pill todo">已回報，等主揪確認</span>`
+      : `<span class="pill">還沒回報</span>`;
+    return `<div class="card stack" id="transfer">
+      <div class="row"><span class="title">轉帳給主揪</span>${status}</div>
+      ${e.fee_amount ? `<div class="row"><span>金額</span><b>${Number(e.fee_amount).toLocaleString()} 元</b><button class="btn small ghost" data-copy="${esc(e.fee_amount)}">複製</button></div>` : ""}
+      <div class="row"><span>銀行</span><b>${esc(e.bank_code)}${e.bank_label ? ` ${esc(e.bank_label)}` : ""}</b><button class="btn small ghost" data-copy="${esc(e.bank_code)}">複製代碼</button></div>
+      <div class="row"><span>帳號</span><b style="word-break:break-all">${esc(e.bank_account)}</b><button class="btn small ghost" data-copy="${esc(e.bank_account.replace(/-/g, ""))}">複製帳號</button></div>
+      <label for="last5">轉帳完成後，填你的帳號末五碼</label>
+      <div class="sharebox"><input id="last5" inputmode="numeric" maxlength="5" pattern="[0-9]{5}" placeholder="例如 12345" value="${esc(mine.pay_last5 || "")}">
+      <button class="btn small line" id="last5Btn">${mine.pay_last5 ? "更新" : "回報"}</button></div>
+    </div>`;
+  }
+  function bindTransfer(slug, rerender) {
+    $app.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
+      try { await navigator.clipboard.writeText(b.dataset.copy); toast("已複製"); } catch { prompt("複製：", b.dataset.copy); }
+    }));
+    const btn = document.getElementById("last5Btn");
+    if (btn) btn.onclick = async () => {
+      const v = document.getElementById("last5").value.trim();
+      if (!/^[0-9]{5}$/.test(v)) return toast("請輸入 5 位數字");
+      btn.disabled = true;
+      try { await api("reportPayment", { slug, last5: v }); toast("已回報，等主揪確認"); await rerender(); }
+      catch (err) { toast(err.message); btn.disabled = false; }
+    };
   }
 
   function eventForm(e = {}, groups = [], groupId = "") {
@@ -313,7 +350,17 @@
       <textarea id="f_desc" maxlength="1000">${esc(e.description || "")}</textarea>
       <label>投票截止時間 *</label>
       <input id="f_deadline" type="datetime-local" required value="${esc(toLocalInput(e.vote_deadline || defaultDeadline.toISOString()))}">
-      <label class="check"><input type="checkbox" id="f_maybe" ${e.allow_maybe ? "checked" : ""}> 開放「可能」選項</label>`;
+      <label class="check"><input type="checkbox" id="f_maybe" ${e.allow_maybe ? "checked" : ""}> 開放「可能」選項</label>
+      <h2>收款（選填）</h2>
+      <div class="muted small">填了帳號，回覆參加的人會看到轉帳資訊，轉完填末五碼給你對帳。</div>
+      <label>每人費用（元）</label>
+      <input id="f_fee" type="number" inputmode="numeric" min="0" step="1" value="${esc(e.fee_amount ?? "")}" placeholder="例如 250">
+      <label>銀行代碼</label>
+      <input id="f_bankcode" inputmode="numeric" maxlength="3" value="${esc(e.bank_code || "")}" placeholder="例如 812">
+      <label>銀行名稱 / 戶名</label>
+      <input id="f_banklabel" maxlength="40" value="${esc(e.bank_label || "")}" placeholder="例如 台新銀行 王小明">
+      <label>帳號</label>
+      <input id="f_bankaccount" inputmode="numeric" maxlength="24" value="${esc(e.bank_account || "")}" placeholder="只填數字">`;
   }
   const readForm = () => ({
     title: document.getElementById("f_title").value,
@@ -322,6 +369,10 @@
     description: document.getElementById("f_desc").value,
     voteDeadline: fromLocalInput(document.getElementById("f_deadline").value),
     allowMaybe: document.getElementById("f_maybe").checked,
+    feeAmount: document.getElementById("f_fee").value === "" ? null : Number(document.getElementById("f_fee").value),
+    bankCode: document.getElementById("f_bankcode").value.trim(),
+    bankLabel: document.getElementById("f_banklabel").value.trim(),
+    bankAccount: document.getElementById("f_bankaccount").value.trim(),
   });
 
   async function pageNew() {
@@ -329,7 +380,7 @@
     const data = await api("me");
     me = data.user;
     renderWho();
-    let base = {};
+    let base = data.lastBank ? { ...data.lastBank } : {};
     let groupId = p.get("group") || data.groups[0]?.id || "";
     if (p.get("from")) {
       const src = await api("event", { slug: p.get("from") });
@@ -390,6 +441,14 @@
         ${e.group_code ? `<div class="sharebox"><input readonly value="${esc(shareUrl(`g=${e.group_code}`))}"><button class="btn small" id="copyGroup">複製</button></div>` : ""}
         <button class="btn ghost" id="copyList">複製參加名單文字</button>
       </div>
+      ${e.has_bank ? (() => {
+        const reported = yes.filter((v) => v.pay_last5).length, confirmed = yes.filter((v) => v.pay_confirmed).length;
+        return `<div class="card"><div class="row"><span class="title">收款對帳</span><span class="muted small">已確認 ${confirmed} / 已回報 ${reported} / 參加 ${yes.length}</span></div>
+          <ul class="people">${yes.map((v) => `<li>
+            <div><div>${esc(v.display_name)}</div><div class="note">${v.pay_last5 ? `末五碼 <b>${esc(v.pay_last5)}</b>` : "還沒回報"}</div></div>
+            <button class="btn small ${v.pay_confirmed ? "line" : "ghost"}" style="margin-left:auto" data-confirm="${esc(v.user_id)}" data-on="${v.pay_confirmed ? "1" : ""}">${v.pay_confirmed ? "已確認 ✓" : "確認收款"}</button>
+          </li>`).join("") || `<li class="muted small">還沒有人參加</li>`}</ul></div>`;
+      })() : ""}
       ${d.notVoted.length ? `<div class="card"><div class="title">群組裡還沒投票（${d.notVoted.length}）</div>
         <div class="muted small" style="margin-top:6px">${d.notVoted.map((x) => esc(x.display_name)).join("、")}</div></div>` : ""}
       <div class="card">${eventForm(e)}</div>
@@ -411,6 +470,13 @@
     const cg = document.getElementById("copyGroup");
     if (cg) cg.onclick = () => copy(shareUrl(`g=${e.group_code}`));
     document.getElementById("copyList").onclick = () => copy(listText);
+    $app.querySelectorAll("[data-confirm]").forEach((b) => (b.onclick = async () => {
+      const on = !!b.dataset.on;
+      if (on && !confirm("取消這筆的收款確認？")) return;
+      b.disabled = true;
+      try { await api("confirmPayment", { slug, userId: b.dataset.confirm, confirmed: !on }); await pageManage(slug); }
+      catch (err) { toast(err.message); b.disabled = false; }
+    }));
     run("saveBtn", async () => { await api("updateEvent", { slug, ...readForm() }); toast("已儲存"); await pageManage(slug); });
     run("dupBtn", async () => go(`new=1&from=${slug}`));
     run("closeBtn", async () => { if (confirm("確定現在就截止投票？")) { await api("closeNow", { slug }); toast("已截止"); await pageManage(slug); } });

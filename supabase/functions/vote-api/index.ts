@@ -42,6 +42,22 @@ const time = (v: unknown, required = false): string | null => {
   return new Date(s).toISOString();
 };
 
+// Organizer's transfer details for an event (all optional).
+function payment(p: Record<string, unknown>) {
+  const feeRaw = p.feeAmount;
+  let fee: number | null = null;
+  if (feeRaw !== undefined && feeRaw !== null && feeRaw !== "") {
+    fee = Number(feeRaw);
+    need(Number.isInteger(fee) && fee >= 0 && fee <= 1000000, 400, "費用格式錯誤");
+  }
+  const code = str(p.bankCode, 3);
+  need(!code || /^[0-9]{3}$/.test(code), 400, "銀行代碼要是 3 位數字");
+  const account = str(p.bankAccount, 24)?.replace(/\s/g, "") ?? null;
+  need(!account || /^[0-9-]{6,20}$/.test(account), 400, "帳號只能有數字或 -");
+  need(!account || code, 400, "請填銀行代碼");
+  return { fee, code, label: str(p.bankLabel, 40), account };
+}
+
 async function verifyLineIdToken(idToken: string) {
   const channelId = env("VOTE_LINE_LOGIN_CHANNEL_ID");
   need(channelId, 500, "伺服器尚未設定 LINE Login");
@@ -156,7 +172,10 @@ const actions: Record<string, Handler> = {
              (select count(*) from voting.group_members x where x.group_id = g.id)::int as member_count
       from voting.groups g join voting.group_members m on m.group_id = g.id and m.user_id = ${uid}
       order by g.created_at desc`;
-    return { user, events, groups };
+    const [lastBank] = await sql`
+      select bank_code, bank_label, bank_account from voting.events
+      where creator_id = ${uid} and bank_account is not null order by created_at desc limit 1`;
+    return { user, events, groups, lastBank: lastBank ?? null };
   },
 
   async createGroup(p, uid) {
@@ -209,11 +228,13 @@ const actions: Record<string, Handler> = {
     const deadline = time(p.voteDeadline, true)!;
     need(Date.parse(deadline) > Date.now(), 400, "截止時間必須在未來");
     const startsAt = time(p.startsAt);
+    const pay = payment(p);
     const [e] = await sql`
-      insert into voting.events (group_id, creator_id, slug, title, description, location, starts_at, vote_deadline, allow_maybe, template_of)
+      insert into voting.events (group_id, creator_id, slug, title, description, location, starts_at, vote_deadline, allow_maybe, template_of,
+                                 fee_amount, bank_code, bank_label, bank_account)
       values (${groupId}, ${uid}, ${randomCode(8)}, ${title}, ${str(p.description, 1000)}, ${str(p.location, 120)},
               ${startsAt}, ${deadline}, ${p.allowMaybe === true},
-              ${str(p.templateOf, 40)})
+              ${str(p.templateOf, 40)}, ${pay.fee}, ${pay.code}, ${pay.label}, ${pay.account})
       returning slug`;
     return { slug: e.slug };
   },
@@ -224,10 +245,16 @@ const actions: Record<string, Handler> = {
     const role = await membership(ev.group_id, uid!);
     const manage = await canManage(ev, uid!);
     const votes = await sql`
-      select u.display_name, u.avatar_url, v.choice, v.plus_count, v.note, v.updated_at, (v.user_id = ${uid}) as is_me
+      select v.user_id, u.display_name, u.avatar_url, v.choice, v.plus_count, v.note, v.updated_at, (v.user_id = ${uid}) as is_me,
+             v.pay_last5, v.pay_reported_at, v.pay_confirmed
       from voting.votes v join voting.users u on u.id = v.user_id
       where v.event_id = ${ev.id} order by v.updated_at`;
     const mine = votes.find((v) => v.is_me) ?? null;
+    // Only the organizer sees everyone's payment codes and user ids.
+    const shown = manage
+      ? votes
+      : votes.map((v) => ({ ...v, user_id: undefined, pay_last5: v.is_me ? v.pay_last5 : undefined }));
+    const seesBank = manage || mine?.choice === "yes";
     const counts = { yes: 0, no: 0, maybe: 0, plus: 0 };
     for (const v of votes) {
       counts[v.choice as "yes" | "no" | "maybe"]++;
@@ -247,13 +274,18 @@ const actions: Record<string, Handler> = {
         starts_at: ev.starts_at, vote_deadline: ev.vote_deadline, cancelled: ev.cancelled, is_open: ev.is_open,
         allow_maybe: ev.allow_maybe, group_id: ev.group_id, group_name: ev.group_name,
         group_code: role ? ev.group_code : null, creator_name: ev.creator_name,
+        fee_amount: ev.fee_amount,
+        bank_code: seesBank ? ev.bank_code : null,
+        bank_label: seesBank ? ev.bank_label : null,
+        bank_account: seesBank ? ev.bank_account : null,
+        has_bank: !!ev.bank_account,
       },
       isMember: !!role,
       canManage: manage,
       counts,
       mine,
       // Names are shown to group members; anyone with the link becomes a member when they vote.
-      votes: role ? votes : [],
+      votes: role ? shown : [],
       notVoted,
     };
   },
@@ -281,16 +313,44 @@ const actions: Record<string, Handler> = {
     return { ok: true };
   },
 
+  async reportPayment(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(ev.bank_account, 400, "這個活動沒有開放轉帳");
+    const last5 = str(p.last5, 5, true)!;
+    need(/^[0-9]{5}$/.test(last5), 400, "請輸入 5 位數字");
+    const r = await sql`
+      update voting.votes set pay_last5 = ${last5}, pay_reported_at = now(), pay_confirmed = false, pay_confirmed_at = null
+      where event_id = ${ev.id} and user_id = ${uid} and choice = 'yes' returning 1`;
+    need(r.length, 400, "要先回覆「參加」才能回報轉帳");
+    return { ok: true };
+  },
+
+  async confirmPayment(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以確認收款");
+    const target = str(p.userId, 40, true)!;
+    const ok = p.confirmed !== false;
+    const r = await sql`
+      update voting.votes set pay_confirmed = ${ok}, pay_confirmed_at = case when ${ok} then now() else null end
+      where event_id = ${ev.id} and user_id = ${target} returning 1`;
+    need(r.length, 404, "找不到這筆回覆");
+    return { ok: true };
+  },
+
   async updateEvent(p, uid) {
     need(uid, 401, "請先登入");
     const ev = await loadEvent(str(p.slug, 20, true)!);
     need(await canManage(ev, uid!), 403, "只有主揪可以修改");
     const title = str(p.title, 80, true)!;
     const deadline = time(p.voteDeadline, true)!;
+    const pay = payment(p);
     await sql`
       update voting.events set title = ${title}, description = ${str(p.description, 1000)},
         location = ${str(p.location, 120)}, starts_at = ${time(p.startsAt)}, vote_deadline = ${deadline},
-        allow_maybe = ${p.allowMaybe === true}
+        allow_maybe = ${p.allowMaybe === true},
+        fee_amount = ${pay.fee}, bank_code = ${pay.code}, bank_label = ${pay.label}, bank_account = ${pay.account}
       where id = ${ev.id}`;
     return { ok: true };
   },
