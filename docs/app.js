@@ -261,7 +261,7 @@
           : `<div class="muted small">投票後就會加入「${esc(e.group_name)}」，可以看到完整名單。</div>`}
       </div>
       <div class="stack">
-        <button class="btn ghost" id="shareBtn">複製活動連結，貼到群組</button>
+        ${e.group_code ? `<button class="btn ghost" id="shareBtn">複製群組連結，貼到 LINE / IG 群組</button>` : ""}
         ${d.canManage ? `<a class="btn ghost" href="?e=${esc(e.slug)}&manage=1" data-nav="e=${esc(e.slug)}&manage=1">主揪管理</a>` : ""}
         <a class="btn ghost" href="./" data-nav="">回我的活動台</a>
       </div>`;
@@ -288,8 +288,9 @@
         submit.textContent = mine ? "更新回覆" : "送出";
       }
     };
-    document.getElementById("shareBtn").onclick = () =>
-      copy(`【${e.title}】${e.starts_at ? fmt(e.starts_at) + " " : ""}\n${fmt(e.vote_deadline)} 前請投票：\n${shareUrl(`e=${e.slug}`)}`);
+    const sb = document.getElementById("shareBtn");
+    if (sb) sb.onclick = () =>
+      copy(`【${e.group_name}】新活動「${e.title}」${e.starts_at ? " " + fmt(e.starts_at) : ""}\n${fmt(e.vote_deadline)} 前請進群組投票：\n${shareUrl(`g=${e.group_code}`)}`);
   }
 
   function eventForm(e = {}, groups = [], groupId = "") {
@@ -384,10 +385,9 @@
     $app.innerHTML = `
       <h1>主揪管理</h1>
       <div class="card stack">
-        <div class="title">分享</div>
-        <div class="sharebox"><input readonly value="${esc(shareUrl(`e=${e.slug}`))}"><button class="btn small" id="copyLink">複製</button></div>
-        ${e.group_code ? `<div class="muted small">群組邀請連結：</div>
-        <div class="sharebox"><input readonly value="${esc(shareUrl(`g=${e.group_code}`))}"><button class="btn small" id="copyGroup">複製</button></div>` : ""}
+        <div class="title">分享群組連結</div>
+        <div class="muted small">大家點連結進群組後，就能看到這個活動並投票</div>
+        ${e.group_code ? `<div class="sharebox"><input readonly value="${esc(shareUrl(`g=${e.group_code}`))}"><button class="btn small" id="copyGroup">複製</button></div>` : ""}
         <button class="btn ghost" id="copyList">複製參加名單文字</button>
       </div>
       ${d.notVoted.length ? `<div class="card"><div class="title">群組裡還沒投票（${d.notVoted.length}）</div>
@@ -408,7 +408,6 @@
         try { await fn(); } catch (err) { toast(err.message); } finally { b.disabled = false; }
       };
     };
-    document.getElementById("copyLink").onclick = () => copy(shareUrl(`e=${e.slug}`));
     const cg = document.getElementById("copyGroup");
     if (cg) cg.onclick = () => copy(shareUrl(`g=${e.group_code}`));
     document.getElementById("copyList").onclick = () => copy(listText);
