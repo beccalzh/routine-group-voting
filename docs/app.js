@@ -1,6 +1,6 @@
 // 揪團投票 — single-page app (no build step). Routes use query params so LIFF links work:
 //   ?             我的活動台
-//   ?e=<slug>     活動投票頁        ?e=<slug>&manage=1  活動管理
+//   ?e=<slug>     活動投票頁        ?e=<slug>&manage=1  活動管理   ?e=<slug>&edit=1  編輯活動
 //   ?g=<code>     群組頁 / 加入群組  ?new=1[&group=<id>][&from=<slug>]  建立活動
 (() => {
   "use strict";
@@ -88,7 +88,7 @@
   // the LINE login round trip can drop the query. Remember the page the person was opening and
   // send them back there after login.
   const ROUTE_KEY = "rgv_pending_route";
-  const ROUTE_PARAMS = ["e", "g", "d", "new", "newpoll", "manage", "group", "from", "poll", "date", "tab"];
+  const ROUTE_PARAMS = ["e", "g", "d", "new", "newpoll", "manage", "edit", "group", "from", "poll", "date", "tab"];
   function routeQuery(search) {
     const src = new URLSearchParams(search);
     const out = new URLSearchParams();
@@ -237,7 +237,7 @@
       ${v.choice !== "yes" ? `<span class="pill ${v.choice}" style="margin-left:auto">${choiceLabel[v.choice]}</span>` : ""}</li>`;
     $app.innerHTML = `
       <div class="card">
-        <div class="muted small">${esc(e.group_name)} · 主揪 ${esc(e.creator_name)}</div>
+        <div class="row"><span class="muted small">${esc(e.group_name)} · 主揪 ${esc(e.creator_name)}</span>${d.canManage ? `<a class="btn small ghost" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1">✏️ 編輯</a>` : ""}</div>
         <h1>${esc(e.title)}</h1>
         ${e.cancelled ? `<div class="notice">這個活動已取消</div>` : ""}
         ${e.starts_at ? `<div>🗓 ${fmt(e.starts_at)}</div>` : ""}
@@ -440,6 +440,30 @@
     };
   }
 
+  async function pageEdit(slug) {
+    const d = await api("event", { slug });
+    const e = d.event;
+    if (!d.canManage) return go(`e=${slug}`);
+    $app.innerHTML = `
+      <h1>編輯活動</h1>
+      <div class="card">${eventForm(e)}</div>
+      <div class="stack">
+        <button class="btn" id="saveBtn">儲存修改</button>
+        <a class="btn ghost" href="?e=${esc(e.slug)}" data-nav="e=${esc(e.slug)}">取消</a>
+      </div>`;
+    const b = document.getElementById("saveBtn");
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const f = readForm();
+        if (!f.title.trim()) throw new Error("請輸入活動名稱");
+        if (!f.voteDeadline) throw new Error("請設定投票截止時間");
+        await api("updateEvent", { slug, ...f }); toast("已更新活動資訊"); go(`e=${slug}`);
+      }
+      catch (err) { toast(err.message); b.disabled = false; }
+    };
+  }
+
   async function pageManage(slug) {
     const d = await api("event", { slug });
     const e = d.event;
@@ -466,9 +490,8 @@
       })() : ""}
       ${d.notVoted.length ? `<div class="card"><div class="title">群組裡還沒投票（${d.notVoted.length}）</div>
         <div class="muted small" style="margin-top:6px">${d.notVoted.map((x) => esc(x.display_name)).join("、")}</div></div>` : ""}
-      <div class="card">${eventForm(e)}</div>
       <div class="stack">
-        <button class="btn" id="saveBtn">儲存修改</button>
+        <a class="btn" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1">✏️ 編輯活動資訊</a>
         <button class="btn ghost" id="dupBtn">複製成下一次活動</button>
         ${e.is_open ? `<button class="btn ghost" id="closeBtn">立即截止投票</button>` : ""}
         <button class="btn danger" id="cancelBtn">${e.cancelled ? "恢復活動" : "取消活動"}</button>
@@ -493,7 +516,6 @@
       try { await api("confirmPayment", { slug, userId: b.dataset.confirm, confirmed: !on }); await pageManage(slug); }
       catch (err) { toast(err.message); b.disabled = false; }
     }));
-    run("saveBtn", async () => { await api("updateEvent", { slug, ...readForm() }); toast("已儲存"); await pageManage(slug); });
     run("dupBtn", async () => go(`new=1&from=${slug}`));
     run("closeBtn", async () => { if (confirm("確定現在就截止投票？")) { await api("closeNow", { slug }); toast("已截止"); await pageManage(slug); } });
     run("cancelBtn", async () => { await api("setCancelled", { slug, cancelled: !e.cancelled }); await pageManage(slug); });
@@ -734,7 +756,8 @@
       if (!ok) return renderLogin();
     }
     try {
-      if (p.get("e") && p.get("manage")) await pageManage(p.get("e"));
+      if (p.get("e") && p.get("edit")) await pageEdit(p.get("e"));
+      else if (p.get("e") && p.get("manage")) await pageManage(p.get("e"));
       else if (p.get("e")) await pageEvent(p.get("e"));
       else if (p.get("g")) await pageGroup(p.get("g"));
       else if (p.get("d")) await pagePoll(p.get("d"));
