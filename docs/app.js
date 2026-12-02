@@ -682,6 +682,70 @@
     };
   }
 
+  async function pageEditPoll(slug) {
+    const d = await api("poll", { slug });
+    const x = d.poll;
+    if (!d.canManage) return go(`d=${slug}`);
+    $app.innerHTML = `
+      <h1>編輯日期投票</h1>
+      <div class="card">
+        <label>名稱 *</label>
+        <input id="f_title" maxlength="80" value="${esc(x.title)}">
+        <label>地點</label>
+        <input id="f_location" maxlength="120" value="${esc(x.location || "")}">
+        <label>說明</label>
+        <textarea id="f_desc" maxlength="1000">${esc(x.description || "")}</textarea>
+        <label>候選日期與時間 *（至少 2 個）</label>
+        <div id="optList" class="stack"></div>
+        <button class="btn small ghost" id="addOpt" style="margin-top:8px">＋ 再加一個日期</button>
+        <div class="muted small" style="margin-top:6px">刪掉已經有人勾的日期，那些勾選也會一起刪除。</div>
+        <label>選日期截止時間</label>
+        <input id="f_deadline" type="datetime-local" value="${esc(x.deadline ? toLocalInput(x.deadline) : "")}">
+      </div>
+      <div class="stack">
+        <button class="btn" id="savePoll">儲存修改</button>
+        <a class="btn ghost" href="?d=${esc(x.slug)}" data-nav="d=${esc(x.slug)}">取消</a>
+      </div>`;
+    const list = document.getElementById("optList");
+    const counts = new Map(d.options.map((o) => [new Date(o.starts_at).getTime(), o.count]));
+    const addRow = (iso, count = 0) => {
+      const div = document.createElement("div");
+      div.className = "sharebox";
+      div.innerHTML = `<input type="datetime-local" class="opt" value="${esc(iso ? toLocalInput(iso) : "")}">${count ? `<span class="muted small" style="white-space:nowrap">${count} 人</span>` : ""}<button class="btn small ghost" type="button">刪除</button>`;
+      div.querySelector("button").onclick = () => div.remove();
+      list.appendChild(div);
+    };
+    d.options.forEach((o) => addRow(o.starts_at, o.count));
+    document.getElementById("addOpt").onclick = () => {
+      const vals = [...list.querySelectorAll(".opt")].map((i) => i.value).filter(Boolean).sort();
+      const last = vals.length ? new Date(vals[vals.length - 1]) : new Date();
+      addRow(new Date(last.getTime() + 864e5).toISOString());
+    };
+    document.getElementById("savePoll").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const title = document.getElementById("f_title").value.trim();
+        if (!title) throw new Error("請輸入名稱");
+        const options = [...list.querySelectorAll(".opt")].map((i) => i.value).filter(Boolean).map(fromLocalInput);
+        if (options.length < 2) throw new Error("至少要 2 個候選日期");
+        const kept = new Set(options.map((o) => new Date(o).getTime()));
+        const lost = [...counts].filter(([t, n]) => n > 0 && !kept.has(t)).reduce((a, [, n]) => a + n, 0);
+        if (lost && !confirm(`有 ${lost} 個勾選在被刪掉的日期上，儲存後會一起刪除，確定嗎？`)) { ev.target.disabled = false; return; }
+        await api("updatePoll", {
+          slug, title, options,
+          location: document.getElementById("f_location").value,
+          description: document.getElementById("f_desc").value,
+          deadline: fromLocalInput(document.getElementById("f_deadline").value),
+        });
+        toast("已更新日期投票");
+        go(`d=${slug}`);
+      } catch (err) {
+        toast(err.message);
+        ev.target.disabled = false;
+      }
+    };
+  }
+
   async function pagePoll(slug) {
     const d = await api("poll", { slug });
     const x = d.poll;
@@ -704,7 +768,7 @@
       </li>`;
     $app.innerHTML = `
       <div class="card">
-        <div class="muted small">${esc(x.group_name)} · 主揪 ${esc(x.creator_name)}</div>
+        <div class="row"><span class="muted small">${esc(x.group_name)} · 主揪 ${esc(x.creator_name)}</span>${d.canManage ? `<a class="icon-btn" href="?d=${esc(x.slug)}&edit=1" data-nav="d=${esc(x.slug)}&edit=1" aria-label="編輯日期投票" title="編輯日期投票">${PENCIL}</a>` : ""}</div>
         <h1>📅 ${esc(x.title)}</h1>
         ${x.location ? `<div>📍 ${esc(x.location)}</div>` : ""}
         ${x.description ? `<p style="white-space:pre-wrap">${esc(x.description)}</p>` : ""}
@@ -759,6 +823,7 @@
     }
     try {
       if (p.get("e") && p.get("edit")) await pageEdit(p.get("e"));
+      else if (p.get("d") && p.get("edit")) await pageEditPoll(p.get("d"));
       else if (p.get("e") && p.get("manage")) await pageManage(p.get("e"));
       else if (p.get("e")) await pageEvent(p.get("e"));
       else if (p.get("g")) await pageGroup(p.get("g"));

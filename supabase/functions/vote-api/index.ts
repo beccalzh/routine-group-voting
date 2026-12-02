@@ -442,6 +442,34 @@ const actions: Record<string, Handler> = {
     });
   },
 
+  async updatePoll(p, uid) {
+    need(uid, 401, "請先登入");
+    const poll = await loadPoll(str(p.slug, 20, true)!);
+    need(await canManage(poll, uid!), 403, "只有主揪可以修改");
+    const title = str(p.title, 80, true)!;
+    const deadline = time(p.deadline);
+    need(Array.isArray(p.options), 400, "請加入候選日期");
+    const wanted = [...new Set((p.options as unknown[]).map((o) => Date.parse(time(o, true)!)))];
+    need(wanted.length >= 2 && wanted.length <= 20, 400, "候選日期要 2 到 20 個");
+    await sql.begin(async (tx) => {
+      await tx`
+        update voting.date_polls set title = ${title}, description = ${str(p.description, 1000)},
+          location = ${str(p.location, 120)}, deadline = ${deadline}
+        where id = ${poll.id}`;
+      const current = await tx`select id, starts_at from voting.date_options where poll_id = ${poll.id}`;
+      const have = new Map(current.map((o) => [new Date(o.starts_at).getTime(), o.id as string]));
+      for (const [t, id] of have) {
+        if (!wanted.includes(t)) await tx`delete from voting.date_options where id = ${id}`;
+      }
+      for (const t of wanted) {
+        if (!have.has(t)) {
+          await tx`insert into voting.date_options (poll_id, starts_at) values (${poll.id}, ${new Date(t).toISOString()})`;
+        }
+      }
+    });
+    return { ok: true };
+  },
+
   async poll(p, uid) {
     need(uid, 401, "請先登入");
     const poll = await loadPoll(str(p.slug, 20, true)!);
