@@ -72,7 +72,9 @@ async function verifyLineIdToken(idToken: string) {
 }
 
 async function membership(groupId: string, uid: string) {
-  const r = await sql`select role from voting.group_members where group_id = ${groupId} and user_id = ${uid}`;
+  const r = await sql`
+    select m.role from voting.group_members m join voting.groups g on g.id = m.group_id
+    where m.group_id = ${groupId} and m.user_id = ${uid} and g.archived_at is null`;
   return (r[0]?.role as string | undefined) ?? null;
 }
 
@@ -84,7 +86,7 @@ async function loadEvent(slug: string) {
     from voting.events e
     join voting.groups g on g.id = e.group_id
     join voting.users u on u.id = e.creator_id
-    where e.slug = ${slug}`;
+    where e.slug = ${slug} and g.archived_at is null`;
   need(r.length, 404, "找不到這個活動");
   return r[0];
 }
@@ -96,7 +98,7 @@ async function loadPoll(slug: string) {
     from voting.date_polls p
     join voting.groups g on g.id = p.group_id
     join voting.users u on u.id = p.creator_id
-    where p.slug = ${slug}`;
+    where p.slug = ${slug} and g.archived_at is null`;
   need(r.length, 404, "找不到這個日期投票");
   return r[0];
 }
@@ -163,6 +165,8 @@ const actions: Record<string, Handler> = {
 
   async me(_p, uid) {
     need(uid, 401, "請先登入");
+    // Archived groups are kept 30 days so the organizer can restore them, then removed for good.
+    await sql`delete from voting.groups where archived_at < now() - interval '30 days'`;
     const [user] = await sql`select id, display_name, avatar_url, line_friend from voting.users where id = ${uid}`;
     need(user, 401, "請重新登入");
     const events = await sql`
@@ -174,7 +178,7 @@ const actions: Record<string, Handler> = {
              (select coalesce(sum(x.plus_count),0) from voting.votes x where x.event_id = e.id and x.choice = 'yes')::int as plus_total
       from voting.events e
       join voting.group_members m on m.group_id = e.group_id and m.user_id = ${uid}
-      join voting.groups g on g.id = e.group_id
+      join voting.groups g on g.id = e.group_id and g.archived_at is null
       left join voting.votes v on v.event_id = e.id and v.user_id = ${uid}
       where e.vote_deadline > now() - interval '60 days'
       order by e.vote_deadline asc
@@ -183,7 +187,11 @@ const actions: Record<string, Handler> = {
       select g.id, g.name, g.invite_code, m.role,
              (select count(*) from voting.group_members x where x.group_id = g.id)::int as member_count
       from voting.groups g join voting.group_members m on m.group_id = g.id and m.user_id = ${uid}
+      where g.archived_at is null
       order by g.created_at desc`;
+    const archivedGroups = await sql`
+      select name, invite_code, archived_at, archived_at + interval '30 days' as purge_at
+      from voting.groups where owner_id = ${uid} and archived_at is not null order by archived_at desc`;
     const polls = await sql`
       select p.slug, p.title, p.deadline, g.name as group_name, (p.creator_id = ${uid}) as is_mine,
              (not p.closed and (p.deadline is null or now() < p.deadline)) as is_open,
@@ -193,13 +201,13 @@ const actions: Record<string, Handler> = {
               where o.poll_id = p.id)::int as voter_count
       from voting.date_polls p
       join voting.group_members m on m.group_id = p.group_id and m.user_id = ${uid}
-      join voting.groups g on g.id = p.group_id
+      join voting.groups g on g.id = p.group_id and g.archived_at is null
       where p.created_at > now() - interval '60 days'
       order by p.created_at desc limit 50`;
     const [lastBank] = await sql`
       select bank_code, bank_label, bank_account from voting.events
       where creator_id = ${uid} and bank_account is not null order by created_at desc limit 1`;
-    return { user, events, groups, polls, lastBank: lastBank ?? null };
+    return { user, events, groups, polls, archivedGroups, lastBank: lastBank ?? null };
   },
 
   async createGroup(p, uid) {
@@ -217,9 +225,14 @@ const actions: Record<string, Handler> = {
   async group(p, uid) {
     need(uid, 401, "請先登入");
     const code = str(p.code, 20, true)!;
-    const r = await sql`select id, name, invite_code, owner_id, join_policy from voting.groups where invite_code = ${code}`;
+    const r = await sql`select id, name, invite_code, owner_id, join_policy, archived_at from voting.groups where invite_code = ${code}`;
     need(r.length, 404, "找不到這個群組");
     const g = r[0];
+    if (g.archived_at) {
+      need(g.owner_id === uid, 404, "這個群組已經被主揪刪除");
+      return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, archived: true, archived_at: g.archived_at,
+               role: "owner", members: [], events: [], polls: [] };
+    }
     const role = await membership(g.id, uid!);
     const members = role
       ? await sql`
@@ -236,15 +249,47 @@ const actions: Record<string, Handler> = {
           select slug, title, deadline, (not closed and (deadline is null or now() < deadline)) as is_open
           from voting.date_polls where group_id = ${g.id} order by created_at desc limit 30`
       : [];
-    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, role, members, events, polls };
+    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, archived: false, role, isOwner: g.owner_id === uid,
+             members, events, polls };
   },
 
   async joinGroup(p, uid) {
     need(uid, 401, "請先登入");
     const code = str(p.code, 20, true)!;
-    const r = await sql`select id, join_policy from voting.groups where invite_code = ${code}`;
+    const r = await sql`select id, join_policy from voting.groups where invite_code = ${code} and archived_at is null`;
     need(r.length, 404, "找不到這個群組");
     await sql`insert into voting.group_members (group_id, user_id) values (${r[0].id}, ${uid}) on conflict do nothing`;
+    return { ok: true };
+  },
+
+  async archiveGroup(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`select id, name, owner_id from voting.groups where invite_code = ${code} and archived_at is null`;
+    need(r.length, 404, "找不到這個群組");
+    need(r[0].owner_id === uid, 403, "只有建立群組的主揪可以刪除");
+    need(str(p.confirmName, 60, true) === r[0].name, 400, "群組名稱不符，沒有刪除");
+    await sql`update voting.groups set archived_at = now() where id = ${r[0].id}`;
+    return { ok: true };
+  },
+
+  async restoreGroup(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`
+      update voting.groups set archived_at = null
+      where invite_code = ${code} and owner_id = ${uid} and archived_at is not null returning 1`;
+    need(r.length, 404, "找不到可以復原的群組");
+    return { ok: true };
+  },
+
+  async leaveGroup(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`select id, owner_id from voting.groups where invite_code = ${code}`;
+    need(r.length, 404, "找不到這個群組");
+    need(r[0].owner_id !== uid, 400, "建立群組的主揪不能退出，可以改用刪除群組");
+    await sql`delete from voting.group_members where group_id = ${r[0].id} and user_id = ${uid}`;
     return { ok: true };
   },
 

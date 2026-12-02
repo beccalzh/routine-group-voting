@@ -215,7 +215,10 @@
       ${data.groups.length
         ? data.groups.map((g) => `<a class="card" href="?g=${esc(g.invite_code)}" data-nav="g=${esc(g.invite_code)}">
             <div class="row"><span class="title">${esc(g.name)}</span><span class="muted small">${g.member_count} 人</span></div></a>`).join("")
-        : `<div class="empty">還沒有群組，開活動時可以順便建立。</div>`}`;
+        : `<div class="empty">還沒有群組，開活動時可以順便建立。</div>`}
+      ${(data.archivedGroups || []).length ? `<h2>已刪除的群組（30 天內可復原）</h2>
+        ${data.archivedGroups.map((g) => `<a class="card" href="?g=${esc(g.invite_code)}" data-nav="g=${esc(g.invite_code)}">
+          <div class="row"><span class="title muted">${esc(g.name)}</span><span class="pill closed">${fmt(g.purge_at)} 前可復原</span></div></a>`).join("")}` : ""}`;
     $app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => go(`tab=${b.dataset.tab}`)));
   }
 
@@ -499,6 +502,17 @@
 
   async function pageGroup(code) {
     let d = await api("group", { code });
+    if (d.archived) {
+      const until = new Date(new Date(d.archived_at).getTime() + 30 * 864e5);
+      $app.innerHTML = `<div class="hero"><h1>${esc(d.group.name)}</h1>
+        <p class="muted">這個群組已刪除（封存中），${fmt(until.toISOString())} 前都可以復原。</p></div>
+        <div class="stack"><button class="btn line" id="restoreBtn">復原群組</button>
+        <a class="btn ghost" href="./" data-nav="">回我的活動台</a></div>`;
+      document.getElementById("restoreBtn").onclick = async () => {
+        try { await api("restoreGroup", { code }); toast("已復原"); pageGroup(code); } catch (err) { toast(err.message); }
+      };
+      return;
+    }
     if (!d.role) {
       $app.innerHTML = `<div class="hero"><h1>${esc(d.group.name)}</h1><p class="muted">你被邀請加入這個群組</p></div>
         <button class="btn line" id="joinBtn">加入群組</button>`;
@@ -524,8 +538,35 @@
         <div class="muted small">${e.starts_at ? fmt(e.starts_at) + " · " : ""}${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
       <h2>成員（${d.members.length}）</h2>
       <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
-        <span>${esc(m.display_name)}</span>${m.role !== "member" ? `<span class="pill" style="margin-left:auto">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}</li>`).join("")}</ul></div>`;
+        <span>${esc(m.display_name)}</span>${m.role !== "member" ? `<span class="pill" style="margin-left:auto">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}</li>`).join("")}</ul></div>
+      <h2>群組設定</h2>
+      <div class="card stack">
+        ${d.isOwner ? `
+          <button class="btn danger" id="delGroupBtn">刪除群組</button>
+          <div id="delGroupBox" class="stack" hidden>
+            <div class="notice">刪除後，群組和裡面的活動、日期投票會從所有人的活動台消失。30 天內你可以在活動台的「已刪除的群組」復原，之後就會永久刪除。</div>
+            <label for="delGroupName">請輸入群組名稱「${esc(d.group.name)}」確認</label>
+            <input id="delGroupName" autocomplete="off">
+            <button class="btn danger" id="delGroupConfirm" disabled>確認刪除</button>
+          </div>` : `<button class="btn ghost" id="leaveGroupBtn">退出群組</button>`}
+      </div>`;
     document.getElementById("copyG").onclick = () => copy(shareUrl(`g=${d.group.invite_code}`));
+    const dgb = document.getElementById("delGroupBtn");
+    if (dgb) {
+      const box = document.getElementById("delGroupBox"), input = document.getElementById("delGroupName"), ok = document.getElementById("delGroupConfirm");
+      dgb.onclick = () => { box.hidden = !box.hidden; input.value = ""; ok.disabled = true; };
+      input.oninput = () => (ok.disabled = input.value.trim() !== d.group.name);
+      ok.onclick = async () => {
+        ok.disabled = true;
+        try { await api("archiveGroup", { code, confirmName: input.value.trim() }); toast("群組已刪除，30 天內可復原"); go(""); }
+        catch (err) { toast(err.message); ok.disabled = false; }
+      };
+    }
+    const lgb = document.getElementById("leaveGroupBtn");
+    if (lgb) lgb.onclick = async () => {
+      if (!confirm(`確定退出「${d.group.name}」？之後要重新點邀請連結才能加入。`)) return;
+      try { await api("leaveGroup", { code }); toast("已退出群組"); go(""); } catch (err) { toast(err.message); }
+    };
   }
 
   // ---------- date polls ----------
