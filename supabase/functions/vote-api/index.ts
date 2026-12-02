@@ -89,6 +89,18 @@ async function loadEvent(slug: string) {
   return r[0];
 }
 
+async function loadPoll(slug: string) {
+  const r = await sql`
+    select p.*, g.name as group_name, g.invite_code as group_code, u.display_name as creator_name,
+           (not p.closed and (p.deadline is null or now() < p.deadline)) as is_open
+    from voting.date_polls p
+    join voting.groups g on g.id = p.group_id
+    join voting.users u on u.id = p.creator_id
+    where p.slug = ${slug}`;
+  need(r.length, 404, "找不到這個日期投票");
+  return r[0];
+}
+
 async function canManage(ev: { creator_id: string; group_id: string }, uid: string) {
   if (ev.creator_id === uid) return true;
   const role = await membership(ev.group_id, uid);
@@ -172,10 +184,22 @@ const actions: Record<string, Handler> = {
              (select count(*) from voting.group_members x where x.group_id = g.id)::int as member_count
       from voting.groups g join voting.group_members m on m.group_id = g.id and m.user_id = ${uid}
       order by g.created_at desc`;
+    const polls = await sql`
+      select p.slug, p.title, p.deadline, g.name as group_name, (p.creator_id = ${uid}) as is_mine,
+             (not p.closed and (p.deadline is null or now() < p.deadline)) as is_open,
+             exists (select 1 from voting.date_votes dv join voting.date_options o on o.id = dv.option_id
+                     where o.poll_id = p.id and dv.user_id = ${uid}) as voted,
+             (select count(distinct dv.user_id) from voting.date_votes dv join voting.date_options o on o.id = dv.option_id
+              where o.poll_id = p.id)::int as voter_count
+      from voting.date_polls p
+      join voting.group_members m on m.group_id = p.group_id and m.user_id = ${uid}
+      join voting.groups g on g.id = p.group_id
+      where p.created_at > now() - interval '60 days'
+      order by p.created_at desc limit 50`;
     const [lastBank] = await sql`
       select bank_code, bank_label, bank_account from voting.events
       where creator_id = ${uid} and bank_account is not null order by created_at desc limit 1`;
-    return { user, events, groups, lastBank: lastBank ?? null };
+    return { user, events, groups, polls, lastBank: lastBank ?? null };
   },
 
   async createGroup(p, uid) {
@@ -207,7 +231,12 @@ const actions: Record<string, Handler> = {
           select slug, title, starts_at, vote_deadline, (not cancelled and now() < vote_deadline) as is_open
           from voting.events where group_id = ${g.id} order by vote_deadline desc limit 50`
       : [];
-    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, role, members, events };
+    const polls = role
+      ? await sql`
+          select slug, title, deadline, (not closed and (deadline is null or now() < deadline)) as is_open
+          from voting.date_polls where group_id = ${g.id} order by created_at desc limit 30`
+      : [];
+    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, role, members, events, polls };
   },
 
   async joinGroup(p, uid) {
@@ -229,12 +258,19 @@ const actions: Record<string, Handler> = {
     need(Date.parse(deadline) > Date.now(), 400, "截止時間必須在未來");
     const startsAt = time(p.startsAt);
     const pay = payment(p);
+    let fromPoll: string | null = null;
+    const pollSlug = str(p.fromPoll, 20);
+    if (pollSlug) {
+      const poll = await loadPoll(pollSlug);
+      need(poll.group_id === groupId, 400, "日期投票和活動要在同一個群組");
+      fromPoll = poll.id;
+    }
     const [e] = await sql`
       insert into voting.events (group_id, creator_id, slug, title, description, location, starts_at, vote_deadline, allow_maybe, template_of,
-                                 fee_amount, bank_code, bank_label, bank_account)
+                                 fee_amount, bank_code, bank_label, bank_account, from_poll)
       values (${groupId}, ${uid}, ${randomCode(8)}, ${title}, ${str(p.description, 1000)}, ${str(p.location, 120)},
               ${startsAt}, ${deadline}, ${p.allowMaybe === true},
-              ${str(p.templateOf, 40)}, ${pay.fee}, ${pay.code}, ${pay.label}, ${pay.account})
+              ${str(p.templateOf, 40)}, ${pay.fee}, ${pay.code}, ${pay.label}, ${pay.account}, ${fromPoll})
       returning slug`;
     return { slug: e.slug };
   },
@@ -336,6 +372,102 @@ const actions: Record<string, Handler> = {
       update voting.votes set pay_confirmed = ${ok}, pay_confirmed_at = case when ${ok} then now() else null end
       where event_id = ${ev.id} and user_id = ${target} returning 1`;
     need(r.length, 404, "找不到這筆回覆");
+    return { ok: true };
+  },
+
+  async createPoll(p, uid) {
+    need(uid, 401, "請先登入");
+    const groupId = str(p.groupId, 40, true)!;
+    need(await membership(groupId, uid!), 403, "你不是這個群組的成員");
+    const title = str(p.title, 80, true)!;
+    const deadline = time(p.deadline);
+    need(!deadline || Date.parse(deadline) > Date.now(), 400, "截止時間必須在未來");
+    need(Array.isArray(p.options), 400, "請加入候選日期");
+    const opts = [...new Set((p.options as unknown[]).map((o) => time(o, true)!))];
+    need(opts.length >= 2 && opts.length <= 20, 400, "候選日期要 2 到 20 個");
+    return await sql.begin(async (tx) => {
+      const [poll] = await tx`
+        insert into voting.date_polls (group_id, creator_id, slug, title, description, location, deadline)
+        values (${groupId}, ${uid}, ${randomCode(8)}, ${title}, ${str(p.description, 1000)}, ${str(p.location, 120)}, ${deadline})
+        returning id, slug`;
+      for (const o of opts) {
+        await tx`insert into voting.date_options (poll_id, starts_at) values (${poll.id}, ${o})`;
+      }
+      return { slug: poll.slug };
+    });
+  },
+
+  async poll(p, uid) {
+    need(uid, 401, "請先登入");
+    const poll = await loadPoll(str(p.slug, 20, true)!);
+    const role = await membership(poll.group_id, uid!);
+    const manage = await canManage(poll, uid!);
+    const options = await sql`
+      select o.id, o.starts_at,
+             coalesce(json_agg(json_build_object('name', u.display_name, 'avatar', u.avatar_url)
+                      order by dv.created_at) filter (where u.id is not null), '[]') as voters,
+             bool_or(dv.user_id = ${uid}) as mine,
+             (select e.slug from voting.events e where e.from_poll = o.poll_id and e.starts_at = o.starts_at
+              order by e.created_at desc limit 1) as event_slug
+      from voting.date_options o
+      left join voting.date_votes dv on dv.option_id = o.id
+      left join voting.users u on u.id = dv.user_id
+      where o.poll_id = ${poll.id}
+      group by o.id order by o.starts_at`;
+    const [vc] = await sql`
+      select count(distinct dv.user_id)::int as n from voting.date_votes dv
+      join voting.date_options o on o.id = dv.option_id where o.poll_id = ${poll.id}`;
+    return {
+      poll: {
+        slug: poll.slug, title: poll.title, description: poll.description, location: poll.location,
+        deadline: poll.deadline, closed: poll.closed, is_open: poll.is_open, group_id: poll.group_id,
+        group_name: poll.group_name, group_code: role ? poll.group_code : null, creator_name: poll.creator_name,
+      },
+      isMember: !!role,
+      canManage: manage,
+      voterCount: vc.n,
+      options: options.map((o) => ({
+        id: o.id, starts_at: o.starts_at, count: o.voters.length, mine: !!o.mine, event_slug: o.event_slug,
+        voters: role ? o.voters : [],
+      })),
+    };
+  },
+
+  async pollVote(p, uid) {
+    need(uid, 401, "請先登入");
+    const poll = await loadPoll(str(p.slug, 20, true)!);
+    need(poll.is_open, 409, "這個日期投票已截止");
+    need(Array.isArray(p.optionIds), 400, "格式錯誤");
+    const ids = [...new Set((p.optionIds as unknown[]).map((x) => str(x, 40, true)!))];
+    await sql.begin(async (tx) => {
+      await tx`insert into voting.group_members (group_id, user_id) values (${poll.group_id}, ${uid}) on conflict do nothing`;
+      await tx`
+        delete from voting.date_votes where user_id = ${uid}
+          and option_id in (select id from voting.date_options where poll_id = ${poll.id})`;
+      if (ids.length) {
+        const valid = await tx`select id from voting.date_options where poll_id = ${poll.id} and id in ${tx(ids)}`;
+        need(valid.length === ids.length, 400, "有無效的日期");
+        for (const v of valid) {
+          await tx`insert into voting.date_votes (option_id, user_id) values (${v.id}, ${uid})`;
+        }
+      }
+    });
+    return { ok: true };
+  },
+
+  async setPollClosed(p, uid) {
+    need(uid, 401, "請先登入");
+    const poll = await loadPoll(str(p.slug, 20, true)!);
+    need(await canManage(poll, uid!), 403, "只有主揪可以截止");
+    await sql`update voting.date_polls set closed = ${p.closed === true} where id = ${poll.id}`;
+    return { ok: true };
+  },
+
+  async deletePoll(p, uid) {
+    need(uid, 401, "請先登入");
+    const poll = await loadPoll(str(p.slug, 20, true)!);
+    need(await canManage(poll, uid!), 403, "只有主揪可以刪除");
+    await sql`delete from voting.date_polls where id = ${poll.id}`;
     return { ok: true };
   },
 

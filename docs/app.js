@@ -88,7 +88,7 @@
   // the LINE login round trip can drop the query. Remember the page the person was opening and
   // send them back there after login.
   const ROUTE_KEY = "rgv_pending_route";
-  const ROUTE_PARAMS = ["e", "g", "new", "manage", "group", "from", "tab"];
+  const ROUTE_PARAMS = ["e", "g", "d", "new", "newpoll", "manage", "group", "from", "poll", "date", "tab"];
   function routeQuery(search) {
     const src = new URLSearchParams(search);
     const out = new URLSearchParams();
@@ -202,7 +202,7 @@
         </div></a>`;
     };
     $app.innerHTML = `
-      <div class="row"><h1>我的活動台</h1><a class="btn small" href="?new=1" data-nav="new=1">＋ 開活動</a></div>
+      <div class="row"><h1>我的活動台</h1><span class="row" style="gap:6px"><a class="btn small ghost" href="?newpoll=1" data-nav="newpoll=1">＋ 選日期</a><a class="btn small" href="?new=1" data-nav="new=1">＋ 開活動</a></span></div>
       ${me.line_friend ? "" : CFG.LINE_OA_ID ? `<div class="notice">加 <a href="https://line.me/R/ti/p/${encodeURIComponent(CFG.LINE_OA_ID)}">官方帳號</a> 好友，截止前才收得到提醒。</div>` : ""}
       <div class="tabs">
         ${[["open", "進行中"], ["closed", "已截止"], ["mine", "我主揪的"]]
@@ -210,6 +210,7 @@
           .join("")}
       </div>
       ${list.length ? list.map(card).join("") : `<div class="empty">目前沒有活動</div>`}
+      ${(data.polls || []).length ? `<h2>日期投票</h2>${data.polls.map(pollCard).join("")}` : ""}
       <h2>我的群組</h2>
       ${data.groups.length
         ? data.groups.map((g) => `<a class="card" href="?g=${esc(g.invite_code)}" data-nav="g=${esc(g.invite_code)}">
@@ -263,7 +264,8 @@
           : `<div class="muted small">投票後就會加入「${esc(e.group_name)}」，可以看到完整名單。</div>`}
       </div>
       <div class="stack">
-        ${e.group_code ? `<button class="btn ghost" id="shareBtn">複製群組連結，貼到 LINE / IG 群組</button>` : ""}
+        <button class="btn ghost" id="shareBtn">複製這個活動的投票連結</button>
+        ${e.group_code ? `<button class="btn ghost" id="shareGroupBtn">複製群組連結</button>` : ""}
         ${d.canManage ? `<a class="btn ghost" href="?e=${esc(e.slug)}&manage=1" data-nav="e=${esc(e.slug)}&manage=1">主揪管理</a>` : ""}
         <a class="btn ghost" href="./" data-nav="">回我的活動台</a>
       </div>`;
@@ -291,9 +293,10 @@
       }
     };
     bindTransfer(slug, () => pageEvent(slug));
-    const sb = document.getElementById("shareBtn");
-    if (sb) sb.onclick = () =>
-      copy(`【${e.group_name}】新活動「${e.title}」${e.starts_at ? " " + fmt(e.starts_at) : ""}\n${fmt(e.vote_deadline)} 前請進群組投票：\n${shareUrl(`g=${e.group_code}`)}`);
+    document.getElementById("shareBtn").onclick = () =>
+      copy(`【${e.title}】${e.starts_at ? fmt(e.starts_at) + " " : ""}\n${fmt(e.vote_deadline)} 前請投票：\n${shareUrl(`e=${e.slug}`)}`);
+    const sgb = document.getElementById("shareGroupBtn");
+    if (sgb) sgb.onclick = () => copy(`【${e.group_name}】群組活動都在這裡：\n${shareUrl(`g=${e.group_code}`)}`);
   }
 
   function transferCard(e, mine) {
@@ -394,9 +397,17 @@
       base = { ...src.event, starts_at: shift(src.event.starts_at), vote_deadline: shift(src.event.vote_deadline) };
       groupId = src.event.group_id;
     }
+    if (p.get("poll")) {
+      const src = await api("poll", { slug: p.get("poll") });
+      const start = p.get("date");
+      const dl = start ? new Date(new Date(start).getTime() - 864e5) : null;
+      base = { ...base, title: src.poll.title, location: src.poll.location, description: src.poll.description,
+        starts_at: start, vote_deadline: dl && dl > new Date() ? dl.toISOString() : undefined };
+      groupId = src.poll.group_id;
+    }
     const groups = data.groups.length ? data.groups : [];
     $app.innerHTML = `
-      <h1>${p.get("from") ? "複製活動" : "開新活動"}</h1>
+      <h1>${p.get("poll") ? "用選定的日期開活動" : p.get("from") ? "複製活動" : "開新活動"}</h1>
       <div class="card">
         ${groups.length ? "" : `<label>群組名稱 *</label><input id="f_newgroup" placeholder="例如：週三羽球團" maxlength="60">`}
         ${eventForm(base, groups, groupId)}
@@ -416,7 +427,7 @@
         const f = readForm();
         if (!f.title.trim()) throw new Error("請輸入活動名稱");
         if (!f.voteDeadline) throw new Error("請設定投票截止時間");
-        const r = await api("createEvent", { groupId: gid, templateOf: base.id || null, ...f });
+        const r = await api("createEvent", { groupId: gid, templateOf: base.id || null, fromPoll: p.get("poll") || null, ...f });
         toast("活動已建立");
         go(`e=${r.slug}`);
       } catch (err) {
@@ -436,9 +447,10 @@
     $app.innerHTML = `
       <h1>主揪管理</h1>
       <div class="card stack">
-        <div class="title">分享群組連結</div>
-        <div class="muted small">大家點連結進群組後，就能看到這個活動並投票</div>
-        ${e.group_code ? `<div class="sharebox"><input readonly value="${esc(shareUrl(`g=${e.group_code}`))}"><button class="btn small" id="copyGroup">複製</button></div>` : ""}
+        <div class="title">分享</div>
+        <div class="muted small">活動投票連結（點開直接投這個活動）</div>
+        <div class="sharebox"><input readonly value="${esc(shareUrl(`e=${e.slug}`))}"><button class="btn small" id="copyLink">複製</button></div>
+        ${e.group_code ? `<div class="muted small">群組連結（看得到群組所有活動）</div><div class="sharebox"><input readonly value="${esc(shareUrl(`g=${e.group_code}`))}"><button class="btn small" id="copyGroup">複製</button></div>` : ""}
         <button class="btn ghost" id="copyList">複製參加名單文字</button>
       </div>
       ${e.has_bank ? (() => {
@@ -467,6 +479,7 @@
         try { await fn(); } catch (err) { toast(err.message); } finally { b.disabled = false; }
       };
     };
+    document.getElementById("copyLink").onclick = () => copy(shareUrl(`e=${e.slug}`));
     const cg = document.getElementById("copyGroup");
     if (cg) cg.onclick = () => copy(shareUrl(`g=${e.group_code}`));
     document.getElementById("copyList").onclick = () => copy(listText);
@@ -502,7 +515,9 @@
         <div class="muted small">邀請連結（貼到 LINE / IG 群組）</div>
         <div class="sharebox"><input readonly value="${esc(shareUrl(`g=${d.group.invite_code}`))}"><button class="btn small" id="copyG">複製</button></div>
         <a class="btn line" href="?new=1&group=${esc(d.group.id)}" data-nav="new=1&group=${esc(d.group.id)}">在這個群組開活動</a>
+        <a class="btn ghost" href="?newpoll=1&group=${esc(d.group.id)}" data-nav="newpoll=1&group=${esc(d.group.id)}">在這個群組開日期投票</a>
       </div>
+      ${(d.polls || []).length ? `<h2>日期投票</h2>${d.polls.map(pollCard).join("")}` : ""}
       <h2>活動</h2>
       ${d.events.length ? d.events.map((e) => `<a class="card" href="?e=${esc(e.slug)}" data-nav="e=${esc(e.slug)}">
         <div class="row"><span class="title">${esc(e.title)}</span>${e.is_open ? `<span class="pill yes">進行中</span>` : `<span class="pill closed">已截止</span>`}</div>
@@ -511,6 +526,161 @@
       <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
         <span>${esc(m.display_name)}</span>${m.role !== "member" ? `<span class="pill" style="margin-left:auto">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}</li>`).join("")}</ul></div>`;
     document.getElementById("copyG").onclick = () => copy(shareUrl(`g=${d.group.invite_code}`));
+  }
+
+  // ---------- date polls ----------
+  function pollCard(x) {
+    const status = !x.is_open ? `<span class="pill closed">已截止</span>`
+      : x.voted === false ? `<span class="pill todo">還沒選</span>`
+      : x.voted ? `<span class="pill yes">已選</span>` : `<span class="pill yes">進行中</span>`;
+    return `<a class="card" href="?d=${esc(x.slug)}" data-nav="d=${esc(x.slug)}">
+      <div class="row"><span class="title">📅 ${esc(x.title)}</span>${status}</div>
+      <div class="muted small">${x.group_name ? esc(x.group_name) + " · " : ""}${x.deadline ? fmt(x.deadline) + " 截止" : "選日期中"}${x.voter_count != null ? ` · ${x.voter_count} 人已選` : ""}</div></a>`;
+  }
+
+  async function pageNewPoll() {
+    const p = params();
+    const data = await api("me");
+    me = data.user;
+    renderWho();
+    const groups = data.groups;
+    const groupId = p.get("group") || groups[0]?.id || "";
+    const defaultDeadline = new Date(Date.now() + 2 * 864e5);
+    defaultDeadline.setHours(22, 0, 0, 0);
+    $app.innerHTML = `
+      <h1>開日期投票</h1>
+      <div class="muted small" style="margin-bottom:12px">列出幾個候選日子讓大家勾「可以」，之後你可以任選一天，一鍵開成活動。</div>
+      <div class="card">
+        ${groups.length ? `<label>群組</label><select id="f_group">
+          ${groups.map((g) => `<option value="${esc(g.id)}" ${g.id === groupId ? "selected" : ""}>${esc(g.name)}</option>`).join("")}
+          <option value="__new">＋ 建立新群組…</option></select>
+          <input id="f_newgroup" placeholder="新群組名稱" maxlength="60" hidden>` :
+          `<label>群組名稱 *</label><input id="f_newgroup" placeholder="例如：週三羽球團" maxlength="60">`}
+        <label>名稱 *</label>
+        <input id="f_title" maxlength="80" placeholder="例如：12 月聚餐">
+        <label>地點</label>
+        <input id="f_location" maxlength="120">
+        <label>說明</label>
+        <textarea id="f_desc" maxlength="1000"></textarea>
+        <label>候選日期與時間 *（至少 2 個）</label>
+        <div id="optList" class="stack"></div>
+        <button class="btn small ghost" id="addOpt" style="margin-top:8px">＋ 再加一個日期</button>
+        <label>選日期截止時間</label>
+        <input id="f_deadline" type="datetime-local" value="${esc(toLocalInput(defaultDeadline.toISOString()))}">
+      </div>
+      <button class="btn line" id="savePoll">建立日期投票</button>`;
+    const list = document.getElementById("optList");
+    const addRow = (iso) => {
+      const div = document.createElement("div");
+      div.className = "sharebox";
+      div.innerHTML = `<input type="datetime-local" class="opt" value="${esc(iso ? toLocalInput(iso) : "")}"><button class="btn small ghost" type="button">刪除</button>`;
+      div.querySelector("button").onclick = () => div.remove();
+      list.appendChild(div);
+    };
+    for (let i = 1; i <= 3; i++) {
+      const d = new Date(Date.now() + (i + 3) * 864e5);
+      d.setHours(19, 0, 0, 0);
+      addRow(d.toISOString());
+    }
+    document.getElementById("addOpt").onclick = () => {
+      const vals = [...list.querySelectorAll(".opt")].map((x) => x.value).filter(Boolean).sort();
+      const last = vals.length ? new Date(vals[vals.length - 1]) : new Date();
+      addRow(new Date(last.getTime() + 864e5).toISOString());
+    };
+    const sel = document.getElementById("f_group");
+    if (sel) sel.onchange = () => (document.getElementById("f_newgroup").hidden = sel.value !== "__new");
+    document.getElementById("savePoll").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        let gid = sel ? sel.value : "__new";
+        if (gid === "__new") {
+          const name = document.getElementById("f_newgroup").value.trim();
+          if (!name) throw new Error("請輸入群組名稱");
+          gid = (await api("createGroup", { name })).group.id;
+        }
+        const title = document.getElementById("f_title").value.trim();
+        if (!title) throw new Error("請輸入名稱");
+        const options = [...list.querySelectorAll(".opt")].map((x) => x.value).filter(Boolean).map(fromLocalInput);
+        if (options.length < 2) throw new Error("至少要 2 個候選日期");
+        const r = await api("createPoll", {
+          groupId: gid, title, options,
+          location: document.getElementById("f_location").value,
+          description: document.getElementById("f_desc").value,
+          deadline: fromLocalInput(document.getElementById("f_deadline").value),
+        });
+        toast("日期投票已建立");
+        go(`d=${r.slug}`);
+      } catch (err) {
+        toast(err.message);
+        ev.target.disabled = false;
+      }
+    };
+  }
+
+  async function pagePoll(slug) {
+    const d = await api("poll", { slug });
+    const x = d.poll;
+    document.title = `${x.title}｜選日期`;
+    const max = Math.max(1, ...d.options.map((o) => o.count));
+    const picked = new Set(d.options.filter((o) => o.mine).map((o) => o.id));
+    const optRow = (o) => `
+      <li style="display:block">
+        <div class="row">
+          <button class="vote-btn yes ${o.mine ? "on" : ""}" data-opt="${esc(o.id)}" style="flex:1;text-align:left;padding:12px" ${x.is_open ? "" : "disabled"}>
+            ${fmt(o.starts_at)}
+          </button>
+          <b style="min-width:48px;text-align:right">${o.count} 人</b>
+        </div>
+        <div style="height:6px;background:var(--bg);border-radius:3px;margin:6px 0"><div style="height:6px;border-radius:3px;background:var(--green);width:${Math.round((o.count / max) * 100)}%"></div></div>
+        ${o.voters.length ? `<div class="muted small">${o.voters.map((v) => esc(v.name)).join("、")}</div>` : ""}
+        ${d.canManage ? (o.event_slug
+          ? `<a class="btn small ghost" style="margin-top:6px" href="?e=${esc(o.event_slug)}" data-nav="e=${esc(o.event_slug)}">已用這天開活動 →</a>`
+          : `<a class="btn small line" style="margin-top:6px" href="?new=1&poll=${esc(x.slug)}&date=${encodeURIComponent(o.starts_at)}" data-nav="new=1&poll=${esc(x.slug)}&date=${encodeURIComponent(o.starts_at)}">用這天開活動</a>`) : ""}
+      </li>`;
+    $app.innerHTML = `
+      <div class="card">
+        <div class="muted small">${esc(x.group_name)} · 主揪 ${esc(x.creator_name)}</div>
+        <h1>📅 ${esc(x.title)}</h1>
+        ${x.location ? `<div>📍 ${esc(x.location)}</div>` : ""}
+        ${x.description ? `<p style="white-space:pre-wrap">${esc(x.description)}</p>` : ""}
+        <div class="countdown">${!x.is_open ? "已截止" : x.deadline ? `${left(x.deadline).text}（${fmt(x.deadline)}）` : "選日期中"} · ${d.voterCount} 人已選</div>
+      </div>
+      <div class="card">
+        <div class="title">${x.is_open ? "勾選你可以的日子（可複選）" : "大家可以的日子"}</div>
+        <ul class="people" style="margin-top:8px">${d.options.map(optRow).join("")}</ul>
+        ${x.is_open ? `<button class="btn line" id="pollSubmit" style="margin-top:10px">送出</button>` : ""}
+      </div>
+      <div class="stack">
+        <button class="btn ghost" id="sharePoll">複製這個日期投票的連結</button>
+        ${x.group_code ? `<button class="btn ghost" id="shareGroup">複製群組連結</button>` : ""}
+        ${d.canManage ? `<button class="btn ghost" id="togglePoll">${x.closed ? "重新開放選日期" : "截止選日期"}</button>
+          <button class="btn danger" id="delPoll">刪除這個日期投票</button>` : ""}
+        <a class="btn ghost" href="./" data-nav="">回我的活動台</a>
+      </div>`;
+    $app.querySelectorAll("[data-opt]").forEach((b) => (b.onclick = () => {
+      const id = b.dataset.opt;
+      picked.has(id) ? picked.delete(id) : picked.add(id);
+      b.classList.toggle("on", picked.has(id));
+    }));
+    const sub = document.getElementById("pollSubmit");
+    if (sub) sub.onclick = async () => {
+      sub.disabled = true;
+      try { await api("pollVote", { slug, optionIds: [...picked] }); toast("已送出"); await pagePoll(slug); }
+      catch (err) { toast(err.message); sub.disabled = false; }
+    };
+    document.getElementById("sharePoll").onclick = () =>
+      copy(`【${x.title}】哪天可以？請勾選：\n${shareUrl(`d=${x.slug}`)}`);
+    const sg = document.getElementById("shareGroup");
+    if (sg) sg.onclick = () => copy(`【${x.group_name}】群組活動都在這裡：\n${shareUrl(`g=${x.group_code}`)}`);
+    const tg = document.getElementById("togglePoll");
+    if (tg) tg.onclick = async () => {
+      try { await api("setPollClosed", { slug, closed: !x.closed }); await pagePoll(slug); } catch (err) { toast(err.message); }
+    };
+    const dp = document.getElementById("delPoll");
+    if (dp) dp.onclick = async () => {
+      if (!confirm("刪除後無法復原，確定刪除？")) return;
+      try { await api("deletePoll", { slug }); toast("已刪除"); go(""); } catch (err) { toast(err.message); }
+    };
   }
 
   // ---------- router ----------
@@ -526,6 +696,8 @@
       if (p.get("e") && p.get("manage")) await pageManage(p.get("e"));
       else if (p.get("e")) await pageEvent(p.get("e"));
       else if (p.get("g")) await pageGroup(p.get("g"));
+      else if (p.get("d")) await pagePoll(p.get("d"));
+      else if (p.get("newpoll")) await pageNewPoll();
       else if (p.get("new")) await pageNew();
       else await pageDashboard();
       if (!me) {
