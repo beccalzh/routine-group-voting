@@ -102,3 +102,8 @@ textarea { min-height: 80px; resize: vertical; }
 .notice { background: #F6EEE0; border-radius: 12px; padding: 12px; font-size: 14px; }
 .sharebox { display: flex; gap: 8px; }
 .sharebox input { font-size: 13px; }
+
+/* icon-only button (e.g. edit pencil) */
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; color: inherit; opacity: .7; text-decoration: none; }
+.icon-btn:hover, .icon-btn:active { opacity: 1; background: rgba(0,0,0,.06); }
+.btn .ico { vertical-align: -3px; margin-right: 4px; }

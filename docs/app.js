@@ -237,7 +237,7 @@
       ${v.choice !== "yes" ? `<span class="pill ${v.choice}" style="margin-left:auto">${choiceLabel[v.choice]}</span>` : ""}</li>`;
     $app.innerHTML = `
       <div class="card">
-        <div class="row"><span class="muted small">${esc(e.group_name)} · 主揪 ${esc(e.creator_name)}</span>${d.canManage ? `<a class="btn small ghost" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1">✏️ 編輯</a>` : ""}</div>
+        <div class="row"><span class="muted small">${esc(e.group_name)} · 主揪 ${esc(e.creator_name)}</span>${d.canManage ? `<a class="icon-btn" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1" aria-label="編輯活動" title="編輯活動">${PENCIL}</a>` : ""}</div>
         <h1>${esc(e.title)}</h1>
         ${e.cancelled ? `<div class="notice">這個活動已取消</div>` : ""}
         ${e.starts_at ? `<div>🗓 ${fmt(e.starts_at)}</div>` : ""}
@@ -440,6 +440,8 @@
     };
   }
 
+  const PENCIL = '<svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+
   async function pageEdit(slug) {
     const d = await api("event", { slug });
     const e = d.event;
@@ -491,7 +493,7 @@
       ${d.notVoted.length ? `<div class="card"><div class="title">群組裡還沒投票（${d.notVoted.length}）</div>
         <div class="muted small" style="margin-top:6px">${d.notVoted.map((x) => esc(x.display_name)).join("、")}</div></div>` : ""}
       <div class="stack">
-        <a class="btn" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1">✏️ 編輯活動資訊</a>
+        <a class="btn" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1">${PENCIL} 編輯活動資訊</a>
         <button class="btn ghost" id="dupBtn">複製成下一次活動</button>
         ${e.is_open ? `<button class="btn ghost" id="closeBtn">立即截止投票</button>` : ""}
         <button class="btn danger" id="cancelBtn">${e.cancelled ? "恢復活動" : "取消活動"}</button>
