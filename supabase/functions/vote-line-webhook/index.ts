@@ -96,12 +96,9 @@ Deno.serve(async (req) => {
       } else if (ev.type === "postback" && userId && ev.replyToken) {
         if (String(ev.postback?.data ?? "") === "action=create") {
           const p = await profile(userId);
-          const existed = await existingUser(userId);
           await upsertLineUser(userId, p.displayName, p.pictureUrl, true);
           await reply(ev.replyToken, [
-            dashboardMessage(existed
-              ? "你的主控台已經建立過了，點下面進入。"
-              : `${p.displayName} 的主控台建立好了！點下面進入，查看正在進行的投票。`),
+            dashboardMessage(`${p.displayName} 的主控台建立好了！點下面進入，查看正在進行的投票。`),
           ]);
         }
       } else if (ev.type === "unfollow" && userId) {
