@@ -35,6 +35,18 @@
     return { text: `${text}截止`, soon: ms < 24 * 3600e3 };
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
+  // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
+  const BUILD = "20261203081156";
+  fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((v) => {
+      if (v && v.v && v.v !== BUILD && sessionStorage.getItem("rgv_reloaded") !== v.v) {
+        sessionStorage.setItem("rgv_reloaded", v.v);
+        location.reload();
+      }
+    })
+    .catch(() => {});
+
   function toast(msg) {
     const t = document.getElementById("toast");
     t.textContent = msg;

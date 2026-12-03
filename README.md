@@ -58,3 +58,7 @@ supabase functions deploy vote-line-webhook --no-verify-jwt --project-ref owrqzl
 ## 第一版之後
 
 截止前提醒、人數上限與候補、+N、每週自動開投票、匯出 CSV。資料表欄位已經預留。
+
+## 更新前端
+
+改完 `docs/` 裡的檔案後，先跑 `sh scripts/bump-version.sh` 再 commit，手機和 LINE 內建瀏覽器才會抓到新版。
