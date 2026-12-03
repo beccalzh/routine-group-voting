@@ -115,3 +115,11 @@ textarea { min-height: 80px; resize: vertical; }
 .filelist a span:first-of-type { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fname { flex: 1; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .filepick { cursor: pointer; display: inline-flex; width: auto; }
+
+/* site dialogs (replace browser confirm/prompt, which show the domain) */
+.modal-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(43,45,49,.45); }
+.modal { width: 100%; max-width: 360px; background: var(--card); border-radius: var(--radius); padding: 20px; box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+.modal-msg { margin: 0 0 16px; line-height: 1.6; white-space: pre-wrap; }
+.modal-copy { width: 100%; box-sizing: border-box; margin-bottom: 14px; font: inherit; }
+.modal-actions { display: flex; gap: 8px; }
+.modal-actions .btn { flex: 1; }

@@ -42,6 +42,35 @@
     clearTimeout(toast._t);
     toast._t = setTimeout(() => (t.hidden = true), 2400);
   }
+  // Site-styled dialogs (native confirm/prompt show the site's domain in their title bar).
+  function modal(html) {
+    const wrap = document.createElement("div");
+    wrap.className = "modal-backdrop";
+    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
+    document.body.appendChild(wrap);
+    return wrap;
+  }
+  function askConfirm(message, { ok = "確定", danger = false } = {}) {
+    return new Promise((resolve) => {
+      const w = modal(`<p class="modal-msg">${esc(message)}</p>
+        <div class="modal-actions"><button class="btn ghost" data-a="0">取消</button>
+        <button class="btn ${danger ? "danger" : ""}" data-a="1">${esc(ok)}</button></div>`);
+      const done = (v) => { w.remove(); resolve(v); };
+      w.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => done(b.dataset.a === "1")));
+      w.onclick = (e) => { if (e.target === w) done(false); };
+      w.querySelector('[data-a="1"]').focus();
+    });
+  }
+  function showCopy(text, title = "長按下面的文字複製") {
+    const w = modal(`<p class="modal-msg">${esc(title)}</p>
+      <textarea class="modal-copy" readonly rows="4">${esc(text)}</textarea>
+      <div class="modal-actions"><button class="btn" data-a="1">關閉</button></div>`);
+    const ta = w.querySelector("textarea");
+    ta.focus(); ta.select();
+    w.querySelector("[data-a]").onclick = () => w.remove();
+    w.onclick = (e) => { if (e.target === w) w.remove(); };
+  }
+
   function go(search) {
     history.pushState(null, "", location.pathname + (search ? "?" + search : ""));
     route();
@@ -62,7 +91,7 @@
       await navigator.clipboard.writeText(text);
       toast("已複製連結");
     } catch {
-      prompt("複製這個連結：", text);
+      showCopy(text);
     }
   }
 
@@ -331,7 +360,7 @@
   }
   function bindTransfer(slug, rerender) {
     $app.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
-      try { await navigator.clipboard.writeText(b.dataset.copy); toast("已複製"); } catch { prompt("複製：", b.dataset.copy); }
+      try { await navigator.clipboard.writeText(b.dataset.copy); toast("已複製"); } catch { showCopy(b.dataset.copy); }
     }));
     const btn = document.getElementById("last5Btn");
     if (btn) btn.onclick = async () => {
@@ -637,15 +666,15 @@
     document.getElementById("copyList").onclick = () => copy(listText);
     $app.querySelectorAll("[data-confirm]").forEach((b) => (b.onclick = async () => {
       const on = !!b.dataset.on;
-      if (on && !confirm("取消這筆的收款確認？")) return;
+      if (on && !(await askConfirm("取消這筆的收款確認？"))) return;
       b.disabled = true;
       try { await api("confirmPayment", { slug, userId: b.dataset.confirm, confirmed: !on }); await pageManage(slug); }
       catch (err) { toast(err.message); b.disabled = false; }
     }));
     run("dupBtn", async () => go(`new=1&from=${slug}`));
-    run("closeBtn", async () => { if (confirm("確定現在就截止投票？")) { await api("closeNow", { slug }); toast("已截止"); await pageManage(slug); } });
+    run("closeBtn", async () => { if (await askConfirm("確定現在就截止投票？", { ok: "立即截止" })) { await api("closeNow", { slug }); toast("已截止"); await pageManage(slug); } });
     run("cancelBtn", async () => { await api("setCancelled", { slug, cancelled: !e.cancelled }); await pageManage(slug); });
-    run("delBtn", async () => { if (confirm("刪除後無法復原，確定刪除？")) { await api("deleteEvent", { slug }); toast("已刪除"); go(""); } });
+    run("delBtn", async () => { if (await askConfirm("刪除後無法復原，確定刪除這個活動？", { ok: "刪除", danger: true })) { await api("deleteEvent", { slug }); toast("已刪除"); go(""); } });
   }
 
   async function pageGroup(code) {
@@ -712,7 +741,7 @@
     }
     const lgb = document.getElementById("leaveGroupBtn");
     if (lgb) lgb.onclick = async () => {
-      if (!confirm(`確定退出「${d.group.name}」？之後要重新點邀請連結才能加入。`)) return;
+      if (!(await askConfirm(`確定退出「${d.group.name}」？之後要重新點邀請連結才能加入。`, { ok: "退出", danger: true }))) return;
       try { await api("leaveGroup", { code }); toast("已退出群組"); go(""); } catch (err) { toast(err.message); }
     };
   }
@@ -854,7 +883,7 @@
         if (options.length < 2) throw new Error("至少要 2 個候選日期");
         const kept = new Set(options.map((o) => new Date(o).getTime()));
         const lost = [...counts].filter(([t, n]) => n > 0 && !kept.has(t)).reduce((a, [, n]) => a + n, 0);
-        if (lost && !confirm(`有 ${lost} 個勾選在被刪掉的日期上，儲存後會一起刪除，確定嗎？`)) { ev.target.disabled = false; return; }
+        if (lost && !(await askConfirm(`有 ${lost} 個勾選在被刪掉的日期上，儲存後會一起刪除，確定嗎？`, { ok: "儲存", danger: true }))) { ev.target.disabled = false; return; }
         await api("updatePoll", {
           slug, title, options,
           location: document.getElementById("f_location").value,
@@ -931,7 +960,7 @@
     };
     const dp = document.getElementById("delPoll");
     if (dp) dp.onclick = async () => {
-      if (!confirm("刪除後無法復原，確定刪除？")) return;
+      if (!(await askConfirm("刪除後無法復原，確定刪除這個日期投票？", { ok: "刪除", danger: true }))) return;
       try { await api("deletePoll", { slug }); toast("已刪除"); go(""); } catch (err) { toast(err.message); }
     };
   }
