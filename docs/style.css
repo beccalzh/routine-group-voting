@@ -123,3 +123,11 @@ textarea { min-height: 80px; resize: vertical; }
 .modal-copy { width: 100%; box-sizing: border-box; margin-bottom: 14px; font: inherit; }
 .modal-actions { display: flex; gap: 8px; }
 .modal-actions .btn { flex: 1; }
+
+/* add-member picker */
+.pick-list { max-height: 45vh; overflow-y: auto; margin: 0; }
+.pick-list label.check { display: flex; align-items: center; gap: 10px; }
+
+/* "＋ 建立" menu options */
+.create-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; background: var(--bg); color: inherit; border: 1px solid var(--line); }
+.create-opt .muted { font-weight: normal; }

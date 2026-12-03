@@ -231,7 +231,7 @@
         </div></a>`;
     };
     $app.innerHTML = `
-      <div class="row"><h1>我的活動台</h1><span class="row" style="gap:6px"><a class="btn small ghost" href="?newpoll=1" data-nav="newpoll=1">＋ 選日期</a><a class="btn small" href="?new=1" data-nav="new=1">＋ 開活動</a></span></div>
+      <div class="row"><h1>我的活動台</h1><button class="btn small" id="createBtn">＋ 建立</button></div>
       ${me.line_friend ? "" : CFG.LINE_OA_ID ? `<div class="notice">加 <a href="https://line.me/R/ti/p/${encodeURIComponent(CFG.LINE_OA_ID)}">官方帳號</a> 好友，截止前才收得到提醒。</div>` : ""}
       <div class="tabs">
         ${[["open", "進行中"], ["closed", "已截止"], ["mine", "我主揪的"]]
@@ -244,11 +244,49 @@
       ${data.groups.length
         ? data.groups.map((g) => `<a class="card" href="?g=${esc(g.invite_code)}" data-nav="g=${esc(g.invite_code)}">
             <div class="row"><span class="title">${esc(g.name)}</span><span class="muted small">${g.member_count} 人</span></div></a>`).join("")
-        : `<div class="empty">還沒有群組，開活動時可以順便建立。</div>`}
+        : `<div class="empty">還沒有群組，按右上角「＋ 建立」就能建一個。</div>`}
       ${(data.archivedGroups || []).length ? `<h2>已刪除的群組（30 天內可復原）</h2>
         ${data.archivedGroups.map((g) => `<a class="card" href="?g=${esc(g.invite_code)}" data-nav="g=${esc(g.invite_code)}">
           <div class="row"><span class="title muted">${esc(g.name)}</span><span class="pill closed">${fmt(g.purge_at)} 前可復原</span></div></a>`).join("")}` : ""}`;
     $app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => go(`tab=${b.dataset.tab}`)));
+    document.getElementById("createBtn").onclick = openCreateMenu;
+  }
+
+  function openCreateMenu() {
+    const w = modal(`<p class="modal-msg"><b>要建立什麼？</b></p>
+      <div class="stack">
+        <button class="btn create-opt" data-c="event"><b>建立活動</b><span class="muted small">設定時間地點，大家回覆參加或不參加</span></button>
+        <button class="btn create-opt" data-c="poll"><b>選日期</b><span class="muted small">列出幾個候選日子，看哪天最多人可以</span></button>
+        <button class="btn create-opt" data-c="group"><b>建立群組</b><span class="muted small">先建好群組，再把邀請連結貼到 LINE / IG 群</span></button>
+        <button class="btn ghost" data-c="close">取消</button>
+      </div>`);
+    w.onclick = (e) => { if (e.target === w) w.remove(); };
+    w.querySelectorAll("[data-c]").forEach((b) => (b.onclick = () => {
+      w.remove();
+      if (b.dataset.c === "event") go("new=1");
+      else if (b.dataset.c === "poll") go("newpoll=1");
+      else if (b.dataset.c === "group") openCreateGroup();
+    }));
+  }
+
+  function openCreateGroup() {
+    const w = modal(`<p class="modal-msg"><b>建立群組</b></p>
+      <label for="ng_name">群組名稱</label>
+      <input id="ng_name" maxlength="60" placeholder="例如：週三羽球團" style="margin-bottom:14px">
+      <div class="modal-actions"><button class="btn ghost" data-a="0">取消</button><button class="btn" data-a="1">建立</button></div>`);
+    const input = w.querySelector("#ng_name"), ok = w.querySelector('[data-a="1"]');
+    input.focus();
+    w.querySelector('[data-a="0"]').onclick = () => w.remove();
+    w.onclick = (e) => { if (e.target === w) w.remove(); };
+    const submit = async () => {
+      const name = input.value.trim();
+      if (!name) return toast("請輸入群組名稱");
+      ok.disabled = true;
+      try { const r = await api("createGroup", { name }); w.remove(); toast("群組已建立，把邀請連結貼到群組吧"); go(`g=${r.group.invite_code}`); }
+      catch (err) { toast(err.message); ok.disabled = false; }
+    };
+    ok.onclick = submit;
+    input.onkeydown = (e) => { if (e.key === "Enter") submit(); };
   }
 
   async function pageEvent(slug) {
@@ -701,7 +739,12 @@
       return;
     }
     $app.innerHTML = `
-      <h1>${esc(d.group.name)}</h1>
+      <div class="row"><h1 id="gName">${esc(d.group.name)}</h1>${d.isOwner ? `<button class="icon-btn" id="renameBtn" aria-label="編輯群組名稱" title="編輯群組名稱">${PENCIL}</button>` : ""}</div>
+      <div id="renameBox" class="card stack" hidden>
+        <label for="renameInput">群組名稱</label>
+        <input id="renameInput" maxlength="60" value="${esc(d.group.name)}">
+        <div class="modal-actions"><button class="btn ghost" id="renameCancel">取消</button><button class="btn" id="renameSave">儲存</button></div>
+      </div>
       <div class="card stack">
         <div class="muted small">邀請連結（貼到 LINE / IG 群組）</div>
         <div class="sharebox"><input readonly value="${esc(shareUrl(`g=${d.group.invite_code}`))}"><button class="btn small" id="copyG">複製</button></div>
@@ -713,9 +756,10 @@
       ${d.events.length ? d.events.map((e) => `<a class="card" href="?e=${esc(e.slug)}" data-nav="e=${esc(e.slug)}">
         <div class="row"><span class="title">${esc(e.title)}</span>${e.is_open ? `<span class="pill yes">進行中</span>` : `<span class="pill closed">已截止</span>`}</div>
         <div class="muted small">${e.starts_at ? fmt(e.starts_at) + " · " : ""}${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
-      <h2>成員（${d.members.length}）</h2>
+      <div class="row"><h2>成員（${d.members.length}）</h2>${d.isOwner ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
       <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
-        <span>${esc(m.display_name)}</span>${m.role !== "member" ? `<span class="pill" style="margin-left:auto">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}</li>`).join("")}</ul></div>
+        <span>${esc(m.display_name)}</span>${m.role !== "member" ? `<span class="pill" style="margin-left:auto">${m.role === "owner" ? "主揪" : "共同主揪"}</span>`
+          : d.isOwner && m.user_id ? `<button class="btn small ghost" style="margin-left:auto" data-remove="${esc(m.user_id)}" data-name="${esc(m.display_name)}">移除</button>` : ""}</li>`).join("")}</ul></div>
       <h2>群組設定</h2>
       <div class="card stack">
         ${d.isOwner ? `
@@ -728,6 +772,50 @@
           </div>` : `<button class="btn ghost" id="leaveGroupBtn">退出群組</button>`}
       </div>`;
     document.getElementById("copyG").onclick = () => copy(shareUrl(`g=${d.group.invite_code}`));
+    if (d.isOwner) {
+      const box = document.getElementById("renameBox"), input = document.getElementById("renameInput");
+      document.getElementById("renameBtn").onclick = () => { box.hidden = !box.hidden; input.value = d.group.name; if (!box.hidden) input.focus(); };
+      document.getElementById("renameCancel").onclick = () => (box.hidden = true);
+      document.getElementById("renameSave").onclick = async (ev) => {
+        const name = input.value.trim();
+        if (!name) return toast("請輸入群組名稱");
+        ev.target.disabled = true;
+        try { await api("renameGroup", { code, name }); toast("已更新群組名稱"); pageGroup(code); }
+        catch (err) { toast(err.message); ev.target.disabled = false; }
+      };
+      $app.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
+        if (!(await askConfirm(`把「${b.dataset.name}」移出群組？對方之後還是可以用邀請連結重新加入。`, { ok: "移除", danger: true }))) return;
+        b.disabled = true;
+        try { await api("removeMember", { code, userId: b.dataset.remove }); toast("已移除"); pageGroup(code); }
+        catch (err) { toast(err.message); b.disabled = false; }
+      }));
+      document.getElementById("addMemberBtn").onclick = () => {
+        const c = d.candidates || [];
+        const w = modal(`<p class="modal-msg"><b>加成員到「${esc(d.group.name)}」</b></p>
+          ${c.length ? `<div class="muted small" style="margin-bottom:6px">你其他群組裡的人：</div>
+            <ul class="people pick-list">${c.map((u) => `<li><label class="check" style="margin:0;width:100%">
+              <input type="checkbox" value="${esc(u.user_id)}">
+              ${u.avatar_url ? `<img src="${esc(u.avatar_url)}" alt="">` : `<span class="avatar"></span>`}<span>${esc(u.display_name)}</span></label></li>`).join("")}</ul>`
+            : `<div class="muted small">你其他群組裡沒有可以直接加的人。</div>`}
+          <div class="muted small" style="margin:12px 0 6px">其他人請傳邀請連結給他，點開就會加入：</div>
+          <button class="btn ghost" data-act="copy" style="margin-bottom:12px">複製邀請連結</button>
+          <div class="modal-actions"><button class="btn ghost" data-act="close">取消</button>${c.length ? `<button class="btn" data-act="add" disabled>加入</button>` : ""}</div>`);
+        const addBtn = w.querySelector('[data-act="add"]');
+        const picked = () => [...w.querySelectorAll("input[type=checkbox]:checked")].map((x) => x.value);
+        w.querySelectorAll("input[type=checkbox]").forEach((x) => (x.onchange = () => {
+          const n = picked().length;
+          addBtn.disabled = !n; addBtn.textContent = n ? `加入 ${n} 人` : "加入";
+        }));
+        w.querySelector('[data-act="copy"]').onclick = () => copy(shareUrl(`g=${d.group.invite_code}`));
+        w.querySelector('[data-act="close"]').onclick = () => w.remove();
+        w.onclick = (e) => { if (e.target === w) w.remove(); };
+        if (addBtn) addBtn.onclick = async () => {
+          addBtn.disabled = true;
+          try { const r = await api("addMembers", { code, userIds: picked() }); w.remove(); toast(`已加入 ${r.added} 人`); pageGroup(code); }
+          catch (err) { toast(err.message); addBtn.disabled = false; }
+        };
+      };
+    }
     const dgb = document.getElementById("delGroupBtn");
     if (dgb) {
       const box = document.getElementById("delGroupBox"), input = document.getElementById("delGroupName"), ok = document.getElementById("delGroupConfirm");

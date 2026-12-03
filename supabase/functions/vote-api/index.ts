@@ -273,10 +273,25 @@ const actions: Record<string, Handler> = {
                role: "owner", members: [], events: [], polls: [] };
     }
     const role = await membership(g.id, uid!);
-    const members = role
+    const isOwner = g.owner_id === uid;
+    const memberRows = role
       ? await sql`
-          select u.display_name, u.avatar_url, m.role from voting.group_members m
+          select u.id as user_id, u.display_name, u.avatar_url, m.role from voting.group_members m
           join voting.users u on u.id = m.user_id where m.group_id = ${g.id} order by m.joined_at`
+      : [];
+    // Only the group owner gets member ids (needed to remove someone).
+    const members = memberRows.map((m) => (isOwner ? m : { ...m, user_id: undefined }));
+    // People the owner already shares another group with, who are not in this one yet.
+    const candidates = isOwner
+      ? await sql`
+          select distinct u.id as user_id, u.display_name, u.avatar_url
+          from voting.group_members mine
+          join voting.groups og on og.id = mine.group_id and og.archived_at is null
+          join voting.group_members other on other.group_id = mine.group_id and other.user_id <> ${uid}
+          join voting.users u on u.id = other.user_id
+          where mine.user_id = ${uid} and mine.group_id <> ${g.id}
+            and not exists (select 1 from voting.group_members x where x.group_id = ${g.id} and x.user_id = u.id)
+          order by u.display_name limit 200`
       : [];
     const events = role
       ? await sql`
@@ -288,8 +303,8 @@ const actions: Record<string, Handler> = {
           select slug, title, deadline, (not closed and (deadline is null or now() < deadline)) as is_open
           from voting.date_polls where group_id = ${g.id} order by created_at desc limit 30`
       : [];
-    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, archived: false, role, isOwner: g.owner_id === uid,
-             members, events, polls };
+    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, archived: false, role, isOwner,
+             members, candidates, events, polls };
   },
 
   async joinGroup(p, uid) {
@@ -298,6 +313,52 @@ const actions: Record<string, Handler> = {
     const r = await sql`select id, join_policy from voting.groups where invite_code = ${code} and archived_at is null`;
     need(r.length, 404, "找不到這個群組");
     await sql`insert into voting.group_members (group_id, user_id) values (${r[0].id}, ${uid}) on conflict do nothing`;
+    return { ok: true };
+  },
+
+  async renameGroup(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const name = str(p.name, 60, true)!;
+    const r = await sql`
+      update voting.groups set name = ${name}
+      where invite_code = ${code} and owner_id = ${uid} and archived_at is null returning 1`;
+    need(r.length, 403, "只有建立群組的主揪可以改名稱");
+    return { ok: true };
+  },
+
+  async addMembers(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`select id, owner_id from voting.groups where invite_code = ${code} and archived_at is null`;
+    need(r.length, 404, "找不到這個群組");
+    need(r[0].owner_id === uid, 403, "只有建立群組的主揪可以加成員");
+    need(Array.isArray(p.userIds) && (p.userIds as unknown[]).length <= 100, 400, "格式錯誤");
+    const ids = [...new Set((p.userIds as unknown[]).map((x) => str(x, 40, true)!))];
+    if (!ids.length) return { added: 0 };
+    // Only people the owner already shares a group with can be added directly.
+    const ok = await sql`
+      select distinct other.user_id from voting.group_members mine
+      join voting.groups og on og.id = mine.group_id and og.archived_at is null
+      join voting.group_members other on other.group_id = mine.group_id
+      where mine.user_id = ${uid} and other.user_id in ${sql(ids)}`;
+    need(ok.length === ids.length, 400, "有成員不能直接加入，請改用邀請連結");
+    for (const o of ok) {
+      await sql`insert into voting.group_members (group_id, user_id) values (${r[0].id}, ${o.user_id}) on conflict do nothing`;
+    }
+    return { added: ok.length };
+  },
+
+  async removeMember(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const r = await sql`select id, owner_id from voting.groups where invite_code = ${code} and archived_at is null`;
+    need(r.length, 404, "找不到這個群組");
+    need(r[0].owner_id === uid, 403, "只有建立群組的主揪可以移除成員");
+    const target = str(p.userId, 40, true)!;
+    need(target !== uid, 400, "不能移除自己");
+    const d = await sql`delete from voting.group_members where group_id = ${r[0].id} and user_id = ${target} returning 1`;
+    need(d.length, 404, "這個人已經不在群組裡");
     return { ok: true };
   },
 
