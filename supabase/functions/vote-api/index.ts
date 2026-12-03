@@ -1,7 +1,42 @@
 // vote-api: JSON API for the voting website.
 // POST { action, ...params } with header Authorization: Bearer <session token>.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
 import { env, randomCode, signSession, sql, upsertLineUser, verifySession } from "./shared.ts";
+
+// Private bucket for event cover images and attachments. Files are only reachable through
+// short-lived signed URLs handed out by this API.
+const BUCKET = "voting-files";
+const MAX_FILE = 10 * 1024 * 1024;
+const MAX_ATTACHMENTS = 5;
+const storage = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), {
+  auth: { persistSession: false },
+}).storage.from(BUCKET);
+
+async function removeObjects(paths: string[]) {
+  if (!paths.length) return;
+  const { error } = await storage.remove(paths);
+  if (error) console.error("storage remove", error);
+}
+
+async function eventFiles(eventId: string) {
+  const rows = await sql`
+    select id, kind, path, name, mime, size from voting.event_files
+    where event_id = ${eventId} order by kind desc, created_at`;
+  const out = [];
+  for (const r of rows) {
+    const { data } = await storage.createSignedUrl(r.path, 60 * 60 * 6);
+    out.push({ id: r.id, kind: r.kind, name: r.name, mime: r.mime, size: r.size, url: data?.signedUrl ?? null });
+  }
+  return out;
+}
+
+function capacity(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return null;
+  const n = Number(v);
+  need(Number.isInteger(n) && n >= 1 && n <= 10000, 400, "人數上限要是 1 以上的整數");
+  return n;
+}
 
 const ALLOWED_ORIGINS = env("VOTE_ALLOWED_ORIGINS").split(",").map((s) => s.trim()).filter(Boolean);
 
@@ -166,11 +201,15 @@ const actions: Record<string, Handler> = {
   async me(_p, uid) {
     need(uid, 401, "請先登入");
     // Archived groups are kept 30 days so the organizer can restore them, then removed for good.
+    const stale = await sql`
+      select f.path from voting.event_files f join voting.events e on e.id = f.event_id
+      join voting.groups g on g.id = e.group_id where g.archived_at < now() - interval '30 days'`;
+    await removeObjects(stale.map((r) => r.path as string));
     await sql`delete from voting.groups where archived_at < now() - interval '30 days'`;
     const [user] = await sql`select id, display_name, avatar_url, line_friend from voting.users where id = ${uid}`;
     need(user, 401, "請重新登入");
     const events = await sql`
-      select e.slug, e.title, e.location, e.starts_at, e.vote_deadline, e.cancelled,
+      select e.slug, e.title, e.location, e.starts_at, e.vote_deadline, e.cancelled, e.capacity,
              (not e.cancelled and now() < e.vote_deadline) as is_open,
              g.name as group_name, (e.creator_id = ${uid}) as is_mine,
              v.choice as my_choice,
@@ -312,10 +351,10 @@ const actions: Record<string, Handler> = {
     }
     const [e] = await sql`
       insert into voting.events (group_id, creator_id, slug, title, description, location, starts_at, vote_deadline, allow_maybe, template_of,
-                                 fee_amount, bank_code, bank_label, bank_account, from_poll)
+                                 fee_amount, bank_code, bank_label, bank_account, from_poll, capacity)
       values (${groupId}, ${uid}, ${randomCode(8)}, ${title}, ${str(p.description, 1000)}, ${str(p.location, 120)},
               ${startsAt}, ${deadline}, ${p.allowMaybe === true},
-              ${str(p.templateOf, 40)}, ${pay.fee}, ${pay.code}, ${pay.label}, ${pay.account}, ${fromPoll})
+              ${str(p.templateOf, 40)}, ${pay.fee}, ${pay.code}, ${pay.label}, ${pay.account}, ${fromPoll}, ${capacity(p.capacity)})
       returning slug`;
     return { slug: e.slug };
   },
@@ -360,7 +399,11 @@ const actions: Record<string, Handler> = {
         bank_label: seesBank ? ev.bank_label : null,
         bank_account: seesBank ? ev.bank_account : null,
         has_bank: !!ev.bank_account,
+        capacity: ev.capacity,
+        seats_taken: counts.yes + counts.plus,
+        is_full: ev.capacity != null && counts.yes + counts.plus >= ev.capacity,
       },
+      files: await eventFiles(ev.id),
       isMember: !!role,
       canManage: manage,
       counts,
@@ -388,6 +431,7 @@ const actions: Record<string, Handler> = {
       });
     } catch (e) {
       if (String((e as Error).message).includes("VOTING_CLOSED")) throw new HttpError(409, "投票已截止");
+      if (String((e as Error).message).includes("EVENT_FULL")) throw new HttpError(409, "名額已滿，沒辦法再報名參加");
       throw e;
     }
     await notifyOrganizer(ev, uid!, choice, note);
@@ -554,9 +598,67 @@ const actions: Record<string, Handler> = {
     await sql`
       update voting.events set title = ${title}, description = ${str(p.description, 1000)},
         location = ${str(p.location, 120)}, starts_at = ${time(p.startsAt)}, vote_deadline = ${deadline},
-        allow_maybe = ${p.allowMaybe === true},
+        allow_maybe = ${p.allowMaybe === true}, capacity = ${capacity(p.capacity)},
         fee_amount = ${pay.fee}, bank_code = ${pay.code}, bank_label = ${pay.label}, bank_account = ${pay.account}
       where id = ${ev.id}`;
+    return { ok: true };
+  },
+
+  // Step 1 of an upload: organizer asks for a one-time upload URL, then PUTs the file straight to storage.
+  async fileUploadUrl(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以上傳");
+    const kind = str(p.kind, 20, true)!;
+    need(kind === "cover" || kind === "attachment", 400, "格式錯誤");
+    const size = Number(p.size);
+    need(Number.isFinite(size) && size > 0 && size <= MAX_FILE, 400, "檔案不能超過 10MB");
+    if (kind === "cover") need(String(p.mime ?? "").startsWith("image/"), 400, "主視覺要是圖片");
+    if (kind === "attachment") {
+      const [c] = await sql`select count(*)::int as n from voting.event_files where event_id = ${ev.id} and kind = 'attachment'`;
+      need(c.n < MAX_ATTACHMENTS, 400, `附件最多 ${MAX_ATTACHMENTS} 個`);
+    }
+    const name = str(p.name, 200, true)!;
+    const ext = (name.match(/\.[A-Za-z0-9]{1,8}$/)?.[0] ?? "").toLowerCase();
+    const path = `${ev.id}/${kind}-${randomCode(12)}${ext}`;
+    const { data, error } = await storage.createSignedUploadUrl(path);
+    need(!error && data, 500, "沒辦法建立上傳連結");
+    return { path, uploadUrl: data!.signedUrl };
+  },
+
+  // Step 2: record the uploaded file on the event.
+  async fileAttach(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以上傳");
+    const kind = str(p.kind, 20, true)!;
+    need(kind === "cover" || kind === "attachment", 400, "格式錯誤");
+    const path = str(p.path, 200, true)!;
+    need(path.startsWith(`${ev.id}/${kind}-`), 400, "格式錯誤");
+    const obj = await sql`select metadata from storage.objects where bucket_id = ${BUCKET} and name = ${path}`;
+    need(obj.length, 400, "檔案還沒上傳完成");
+    const size = Number(obj[0].metadata?.size ?? 0);
+    const mime = (obj[0].metadata?.mimetype as string | undefined) ?? str(p.mime, 100);
+    let old: string[] = [];
+    if (kind === "cover") {
+      const prev = await sql`delete from voting.event_files where event_id = ${ev.id} and kind = 'cover' returning path`;
+      old = prev.map((r) => r.path as string);
+    }
+    await sql`
+      insert into voting.event_files (event_id, kind, path, name, mime, size)
+      values (${ev.id}, ${kind}, ${path}, ${str(p.name, 200, true)}, ${mime}, ${size})`;
+    await removeObjects(old);
+    return { ok: true };
+  },
+
+  async fileDelete(p, uid) {
+    need(uid, 401, "請先登入");
+    const ev = await loadEvent(str(p.slug, 20, true)!);
+    need(await canManage(ev, uid!), 403, "只有主揪可以刪除檔案");
+    const r = await sql`
+      delete from voting.event_files where id = ${str(p.id, 40, true)} and event_id = ${ev.id} returning path`;
+    need(r.length, 404, "找不到這個檔案");
+    await removeObjects([r[0].path as string]);
     return { ok: true };
   },
 
@@ -580,6 +682,8 @@ const actions: Record<string, Handler> = {
     need(uid, 401, "請先登入");
     const ev = await loadEvent(str(p.slug, 20, true)!);
     need(await canManage(ev, uid!), 403, "只有主揪可以刪除");
+    const files = await sql`select path from voting.event_files where event_id = ${ev.id}`;
+    await removeObjects(files.map((r) => r.path as string));
     await sql`delete from voting.events where id = ${ev.id}`;
     return { ok: true };
   },

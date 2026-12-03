@@ -198,7 +198,7 @@
         <div class="muted small">${esc(e.group_name)}${e.starts_at ? ` · ${fmt(e.starts_at)}` : ""}${e.location ? ` · ${esc(e.location)}` : ""}</div>
         <div class="row small" style="margin-top:6px">
           <span class="countdown ${e.is_open && l.soon ? "soon" : ""}">${e.is_open ? l.text : `${fmt(e.vote_deadline)} 截止`}</span>
-          <span class="muted">${e.yes_count + e.plus_total} 人參加</span>
+          <span class="muted">${e.capacity ? `${e.yes_count + e.plus_total} / ${e.capacity} 人${e.yes_count + e.plus_total >= e.capacity ? "・已額滿" : ""}` : `${e.yes_count + e.plus_total} 人參加`}</span>
         </div></a>`;
     };
     $app.innerHTML = `
@@ -228,6 +228,9 @@
     document.title = `${e.title}｜揪團投票`;
     const l = left(e.vote_deadline);
     const mine = d.mine?.choice;
+    const full = e.is_full && mine !== "yes";
+    const cover = (d.files || []).find((f) => f.kind === "cover");
+    const atts = (d.files || []).filter((f) => f.kind === "attachment");
     const opts = ["yes", "no"].concat(e.allow_maybe ? ["maybe"] : []);
     const yesList = d.votes.filter((v) => v.choice === "yes");
     const others = d.votes.filter((v) => v.choice !== "yes");
@@ -237,27 +240,31 @@
       ${v.choice !== "yes" ? `<span class="pill ${v.choice}" style="margin-left:auto">${choiceLabel[v.choice]}</span>` : ""}</li>`;
     $app.innerHTML = `
       <div class="card">
+        ${cover?.url ? `<img class="cover" src="${esc(cover.url)}" alt="活動主視覺">` : ""}
         <div class="row"><span class="muted small">${esc(e.group_name)} · 主揪 ${esc(e.creator_name)}</span>${d.canManage ? `<a class="icon-btn" href="?e=${esc(e.slug)}&edit=1" data-nav="e=${esc(e.slug)}&edit=1" aria-label="編輯活動" title="編輯活動">${PENCIL}</a>` : ""}</div>
         <h1>${esc(e.title)}</h1>
         ${e.cancelled ? `<div class="notice">這個活動已取消</div>` : ""}
         ${e.starts_at ? `<div>🗓 ${fmt(e.starts_at)}</div>` : ""}
         ${e.location ? `<div>📍 ${esc(e.location)}</div>` : ""}
         ${e.fee_amount ? `<div>💰 每人 ${Number(e.fee_amount).toLocaleString()} 元</div>` : ""}
+        ${e.capacity ? `<div>👥 名額 ${e.seats_taken} / ${e.capacity}${e.is_full ? ` <span class="pill closed">已額滿</span>` : ""}</div>` : ""}
         ${e.description ? `<p style="white-space:pre-wrap">${esc(e.description)}</p>` : ""}
+        ${atts.length ? `<div class="filelist">${atts.map((f) => `<a href="${esc(f.url || "#")}" target="_blank" rel="noopener">${CLIP}<span>${esc(f.name)}</span><span class="muted small">${fileSize(f.size)}</span></a>`).join("")}</div>` : ""}
         <div class="countdown ${e.is_open && l.soon ? "soon" : ""}">${e.is_open ? `${l.text}（${fmt(e.vote_deadline)}）` : `投票已於 ${fmt(e.vote_deadline)} 截止`}</div>
       </div>
       <div class="card">
         <div class="title">${e.is_open ? (mine ? "你的選擇（截止前都能改）" : "你會參加嗎？") : "你的選擇"}</div>
         <div class="vote-buttons ${opts.length === 3 ? "three" : ""}">
-          ${opts.map((c) => `<button class="vote-btn ${c} ${mine === c ? "on" : ""}" data-choice="${c}" ${e.is_open ? "" : "disabled"}>${choiceLabel[c]}</button>`).join("")}
+          ${opts.map((c) => `<button class="vote-btn ${c} ${mine === c ? "on" : ""}" data-choice="${c}" ${e.is_open && !(c === "yes" && full) ? "" : "disabled"}>${c === "yes" && full ? "已額滿" : choiceLabel[c]}</button>`).join("")}
         </div>
+        ${full && e.is_open ? `<div class="muted small" style="margin-top:6px">名額已滿，有人改成不參加就會空出位子。</div>` : ""}
         ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">
         <button class="btn line" id="submitBtn" style="margin-top:10px" ${mine ? "" : "disabled"}>${mine ? "更新回覆" : "送出"}</button>` : (d.mine?.note ? `<div class="muted small">留言：${esc(d.mine.note)}</div>` : "")}
       </div>
       ${transferCard(e, d.mine)}
       <div class="card">
         <div class="stats">
-          <div class="stat"><b>${d.counts.yes + d.counts.plus}</b><span class="muted small">參加</span></div>
+          <div class="stat"><b>${d.counts.yes + d.counts.plus}${e.capacity ? `<span class="muted small"> / ${e.capacity}</span>` : ""}</b><span class="muted small">參加</span></div>
           <div class="stat"><b>${d.counts.no}</b><span class="muted small">不參加</span></div>
           ${e.allow_maybe ? `<div class="stat"><b>${d.counts.maybe}</b><span class="muted small">可能</span></div>` : ""}
         </div>
@@ -336,6 +343,101 @@
     };
   }
 
+  // ---- Cover image and attachments ----
+  const MAX_ATTACHMENTS = 5;
+  const MAX_FILE = 10 * 1024 * 1024;
+  const CLIP = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>';
+  const fileSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  let formFiles = null;
+
+  // Call right after the form is on the page.
+  function bindFileInputs(files = []) {
+    formFiles = {
+      cover: files.find((f) => f.kind === "cover") || null,
+      coverNew: null, coverRemoved: false,
+      atts: files.filter((f) => f.kind === "attachment"),
+      attsRemoved: new Set(), attsNew: [],
+    };
+    const render = () => {
+      const F = formFiles;
+      const coverSrc = F.coverNew ? URL.createObjectURL(F.coverNew) : !F.coverRemoved && F.cover ? F.cover.url : null;
+      document.getElementById("f_cover_box").innerHTML = coverSrc
+        ? `<img class="cover" src="${esc(coverSrc)}" alt="主視覺預覽">
+           <div class="row" style="gap:6px;justify-content:flex-start">
+             <label class="btn small ghost filepick">更換<input type="file" accept="image/*" id="f_cover_input" hidden></label>
+             <button class="btn small ghost" type="button" id="f_cover_rm">移除</button></div>`
+        : `<label class="btn small ghost filepick">＋ 上傳主視覺<input type="file" accept="image/*" id="f_cover_input" hidden></label>`;
+      const rows = [
+        ...F.atts.filter((a) => !F.attsRemoved.has(a.id)).map((a) => ({ key: `o:${a.id}`, name: a.name, size: a.size })),
+        ...F.attsNew.map((f, i) => ({ key: `n:${i}`, name: f.name, size: f.size })),
+      ];
+      document.getElementById("f_att_list").innerHTML = rows.map((r) => `
+        <div class="sharebox"><span class="fname">${CLIP} ${esc(r.name)} <span class="muted small">${fileSize(r.size)}</span></span>
+        <button class="btn small ghost" type="button" data-rm="${esc(r.key)}">刪除</button></div>`).join("");
+      document.getElementById("f_cover_input").onchange = (ev) => {
+        const f = ev.target.files[0];
+        if (!f) return;
+        if (!f.type.startsWith("image/")) return toast("主視覺要是圖片");
+        F.coverNew = f; F.coverRemoved = false; render();
+      };
+      const rm = document.getElementById("f_cover_rm");
+      if (rm) rm.onclick = () => { F.coverNew = null; F.coverRemoved = true; render(); };
+      document.querySelectorAll("#f_att_list [data-rm]").forEach((b) => (b.onclick = () => {
+        const [t, id] = b.dataset.rm.split(":");
+        if (t === "o") F.attsRemoved.add(id); else F.attsNew.splice(Number(id), 1);
+        render();
+      }));
+    };
+    document.getElementById("f_att_input").onchange = (ev) => {
+      const F = formFiles;
+      for (const f of ev.target.files) {
+        const count = F.atts.length - F.attsRemoved.size + F.attsNew.length;
+        if (count >= MAX_ATTACHMENTS) { toast(`附件最多 ${MAX_ATTACHMENTS} 個`); break; }
+        if (f.size > MAX_FILE) { toast(`${f.name} 超過 10MB`); continue; }
+        F.attsNew.push(f);
+      }
+      ev.target.value = "";
+      render();
+    };
+    render();
+  }
+
+  // Shrink big photos before upload (max 1600px, JPEG) to keep storage small.
+  async function shrinkImage(file) {
+    if (!file.type.startsWith("image/") || file.type === "image/gif") return file;
+    const img = await createImageBitmap(file).catch(() => null);
+    if (!img) return file;
+    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+    if (scale === 1 && file.size < 800 * 1024) return file;
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+    return blob ? new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" }) : file;
+  }
+
+  async function uploadFile(slug, kind, file) {
+    const mime = file.type || "application/octet-stream";
+    const r = await api("fileUploadUrl", { slug, kind, name: file.name, size: file.size, mime });
+    const res = await fetch(r.uploadUrl, { method: "PUT", headers: { "Content-Type": mime }, body: file });
+    if (!res.ok) throw new Error(`${file.name} 上傳失敗`);
+    await api("fileAttach", { slug, kind, path: r.path, name: file.name, mime });
+  }
+
+  // Apply the form's file changes to a saved event.
+  async function syncFiles(slug, status) {
+    const F = formFiles;
+    if (!F) return;
+    for (const id of F.attsRemoved) await api("fileDelete", { slug, id });
+    if (F.coverRemoved && F.cover && !F.coverNew) await api("fileDelete", { slug, id: F.cover.id });
+    if (F.coverNew) { status?.("上傳主視覺…"); await uploadFile(slug, "cover", await shrinkImage(F.coverNew)); }
+    for (let i = 0; i < F.attsNew.length; i++) {
+      status?.(`上傳附件 ${i + 1}/${F.attsNew.length}…`);
+      await uploadFile(slug, "attachment", F.attsNew[i]);
+    }
+    formFiles = null;
+  }
+
   function eventForm(e = {}, groups = [], groupId = "") {
     const defaultDeadline = new Date(Date.now() + 3 * 864e5);
     defaultDeadline.setHours(22, 0, 0, 0);
@@ -357,6 +459,15 @@
       <label>投票截止時間 *</label>
       <input id="f_deadline" type="datetime-local" required value="${esc(toLocalInput(e.vote_deadline || defaultDeadline.toISOString()))}">
       <label class="check"><input type="checkbox" id="f_maybe" ${e.allow_maybe ? "checked" : ""}> 開放「可能」選項</label>
+      <label>人數上限（選填）</label>
+      <input id="f_capacity" type="number" inputmode="numeric" min="1" step="1" value="${esc(e.capacity ?? "")}" placeholder="不填就不限人數">
+      <div class="muted small">報名參加的人數（含攜伴）到上限後，其他人就不能再選「參加」。</div>
+      <h2>主視覺與附件（選填）</h2>
+      <label>主視覺圖片</label>
+      <div id="f_cover_box"></div>
+      <label>附件（最多 ${MAX_ATTACHMENTS} 個，每個 10MB 內）</label>
+      <div id="f_att_list" class="stack"></div>
+      <label class="btn small ghost filepick">＋ 加附件<input type="file" id="f_att_input" multiple hidden></label>
       <h2>收款（選填）</h2>
       <div class="muted small">填了帳號，回覆參加的人會看到轉帳資訊，轉完填末五碼給你對帳。</div>
       <label>每人費用（元）</label>
@@ -375,6 +486,7 @@
     description: document.getElementById("f_desc").value,
     voteDeadline: fromLocalInput(document.getElementById("f_deadline").value),
     allowMaybe: document.getElementById("f_maybe").checked,
+    capacity: document.getElementById("f_capacity").value === "" ? null : Number(document.getElementById("f_capacity").value),
     feeAmount: document.getElementById("f_fee").value === "" ? null : Number(document.getElementById("f_fee").value),
     bankCode: document.getElementById("f_bankcode").value.trim(),
     bankLabel: document.getElementById("f_banklabel").value.trim(),
@@ -416,6 +528,7 @@
         ${eventForm(base, groups, groupId)}
       </div>
       <button class="btn line" id="saveBtn">建立並取得分享連結</button>`;
+    bindFileInputs([]);
     const sel = document.getElementById("f_group");
     if (sel) sel.onchange = () => (document.getElementById("f_newgroup").hidden = sel.value !== "__new");
     document.getElementById("saveBtn").onclick = async (ev) => {
@@ -431,6 +544,8 @@
         if (!f.title.trim()) throw new Error("請輸入活動名稱");
         if (!f.voteDeadline) throw new Error("請設定投票截止時間");
         const r = await api("createEvent", { groupId: gid, templateOf: base.id || null, fromPoll: p.get("poll") || null, ...f });
+        try { await syncFiles(r.slug, (t) => (ev.target.textContent = t)); }
+        catch (err) { toast(`活動已建立，但${err.message}，可以到編輯頁再上傳`); return go(`e=${r.slug}`); }
         toast("活動已建立");
         go(`e=${r.slug}`);
       } catch (err) {
@@ -453,16 +568,25 @@
         <button class="btn" id="saveBtn">儲存修改</button>
         <a class="btn ghost" href="?e=${esc(e.slug)}" data-nav="e=${esc(e.slug)}">取消</a>
       </div>`;
+    bindFileInputs(d.files || []);
     const b = document.getElementById("saveBtn");
     b.onclick = async () => {
       b.disabled = true;
+      let saved = false;
       try {
         const f = readForm();
         if (!f.title.trim()) throw new Error("請輸入活動名稱");
         if (!f.voteDeadline) throw new Error("請設定投票截止時間");
-        await api("updateEvent", { slug, ...f }); toast("已更新活動資訊"); go(`e=${slug}`);
+        await api("updateEvent", { slug, ...f });
+        saved = true;
+        await syncFiles(slug, (t) => (b.textContent = t));
+        toast("已更新活動資訊"); go(`e=${slug}`);
       }
-      catch (err) { toast(err.message); b.disabled = false; }
+      catch (err) {
+        toast(saved ? `活動資訊已儲存，但${err.message}` : err.message);
+        if (saved) return pageEdit(slug);
+        b.disabled = false; b.textContent = "儲存修改";
+      }
     };
   }
 
