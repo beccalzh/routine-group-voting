@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204034606";
+  const BUILD = "20261204035328";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -98,6 +98,10 @@
   const shareUrl = (q) =>
     CFG.LIFF_ID ? `https://liff.line.me/${CFG.LIFF_ID}?${q}` : `${location.origin}${location.pathname}?${q}`;
 
+  // Opens LINE's own share picker (choose a friend or group), inside or outside LINE.
+  function shareLine(text) {
+    location.href = "https://line.me/R/share?text=" + encodeURIComponent(text);
+  }
   async function copy(text) {
     try {
       await navigator.clipboard.writeText(text);
@@ -353,6 +357,7 @@
           : `<div class="muted small">投票後就會加入「${esc(e.group_name)}」，可以看到完整名單。</div>`}
       </div>
       <div class="stack">
+        <button class="btn line" id="lineShareBtn">傳到 LINE</button>
         <button class="btn ghost" id="shareBtn">複製這個活動的投票連結</button>
         ${e.group_code ? `<button class="btn ghost" id="shareGroupBtn">複製群組連結</button>` : ""}
         ${d.canManage ? `<a class="btn ghost" href="?e=${esc(e.slug)}&manage=1" data-nav="e=${esc(e.slug)}&manage=1">主揪管理</a>` : ""}
@@ -382,8 +387,9 @@
       }
     };
     bindTransfer(slug, () => pageEvent(slug));
-    document.getElementById("shareBtn").onclick = () =>
-      copy(`【${e.title}】${e.starts_at ? fmt(e.starts_at) + " " : ""}\n${fmt(e.vote_deadline)} 前請投票：\n${shareUrl(`e=${e.slug}`)}`);
+    const evText = `【${e.title}】${e.starts_at ? fmt(e.starts_at) + " " : ""}\n${fmt(e.vote_deadline)} 前請投票：\n${shareUrl(`e=${e.slug}`)}`;
+    document.getElementById("shareBtn").onclick = () => copy(evText);
+    document.getElementById("lineShareBtn").onclick = () => shareLine(evText);
     const sgb = document.getElementById("shareGroupBtn");
     if (sgb) sgb.onclick = () => copy(`【${e.group_name}】群組活動都在這裡：\n${shareUrl(`g=${e.group_code}`)}`);
   }
@@ -682,6 +688,7 @@
         <div class="title">分享</div>
         <div class="muted small">活動投票連結（點開直接投這個活動）</div>
         <div class="sharebox"><input readonly value="${esc(shareUrl(`e=${e.slug}`))}"><button class="btn small" id="copyLink">複製</button></div>
+        <button class="btn line" id="lineLink">把活動連結傳到 LINE</button>
         ${e.group_code ? `<div class="muted small">群組連結（看得到群組所有活動）</div><div class="sharebox"><input readonly value="${esc(shareUrl(`g=${e.group_code}`))}"><button class="btn small" id="copyGroup">複製</button></div>` : ""}
         <button class="btn ghost" id="copyList">複製參加名單文字</button>
       </div>
@@ -711,6 +718,7 @@
       };
     };
     document.getElementById("copyLink").onclick = () => copy(shareUrl(`e=${e.slug}`));
+    document.getElementById("lineLink").onclick = () => shareLine(`【${e.title}】${fmt(e.vote_deadline)} 前請投票：\n${shareUrl(`e=${e.slug}`)}`);
     const cg = document.getElementById("copyGroup");
     if (cg) cg.onclick = () => copy(shareUrl(`g=${e.group_code}`));
     document.getElementById("copyList").onclick = () => copy(listText);
@@ -760,6 +768,7 @@
       <div class="card stack">
         <div class="muted small">邀請連結（貼到 LINE / IG 群組）</div>
         <div class="sharebox"><input readonly value="${esc(shareUrl(`g=${d.group.invite_code}`))}"><button class="btn small" id="copyG">複製</button></div>
+        <button class="btn ghost" id="lineG">把邀請連結傳到 LINE</button>
         ${d.canCreate ? `<a class="btn line" href="?new=1&group=${esc(d.group.id)}" data-nav="new=1&group=${esc(d.group.id)}">在這個群組開活動</a>
         <a class="btn ghost" href="?newpoll=1&group=${esc(d.group.id)}" data-nav="newpoll=1&group=${esc(d.group.id)}">在這個群組開日期投票</a>`
         : `<div class="muted small">這個群組只有主揪和共同主揪可以開活動。</div>`}
@@ -801,6 +810,7 @@
           </div>` : `<button class="btn ghost" id="leaveGroupBtn">退出群組</button>`}
       </div>`;
     document.getElementById("copyG").onclick = () => copy(shareUrl(`g=${d.group.invite_code}`));
+    document.getElementById("lineG").onclick = () => shareLine(`邀請你加入「${d.group.name}」，活動都在這裡：\n${shareUrl(`g=${d.group.invite_code}`)}`);
     const cp = document.getElementById("createPolicy");
     if (cp) cp.onchange = async () => {
       cp.disabled = true;
@@ -1081,6 +1091,7 @@
         ${x.is_open ? `<button class="btn line" id="pollSubmit" style="margin-top:10px">送出</button>` : ""}
       </div>
       <div class="stack">
+        <button class="btn line" id="lineSharePoll">傳到 LINE</button>
         <button class="btn ghost" id="sharePoll">複製這個日期投票的連結</button>
         ${x.group_code ? `<button class="btn ghost" id="shareGroup">複製群組連結</button>` : ""}
         ${d.canManage ? `<button class="btn ghost" id="togglePoll">${x.closed ? "重新開放選日期" : "截止選日期"}</button>
@@ -1098,8 +1109,9 @@
       try { await api("pollVote", { slug, optionIds: [...picked] }); toast("已送出"); await pagePoll(slug); }
       catch (err) { toast(err.message); sub.disabled = false; }
     };
-    document.getElementById("sharePoll").onclick = () =>
-      copy(`【${x.title}】哪天可以？請勾選：\n${shareUrl(`d=${x.slug}`)}`);
+    const pollText = `【${x.title}】哪天可以？請勾選：\n${shareUrl(`d=${x.slug}`)}`;
+    document.getElementById("sharePoll").onclick = () => copy(pollText);
+    document.getElementById("lineSharePoll").onclick = () => shareLine(pollText);
     const sg = document.getElementById("shareGroup");
     if (sg) sg.onclick = () => copy(`【${x.group_name}】群組活動都在這裡：\n${shareUrl(`g=${x.group_code}`)}`);
     const tg = document.getElementById("togglePoll");
