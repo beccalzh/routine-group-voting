@@ -138,6 +138,23 @@ async function loadPoll(slug: string) {
   return r[0];
 }
 
+// Co-hosts (role "admin") can add and remove ordinary members. Flip to false to keep that owner-only.
+const ADMIN_MANAGES_MEMBERS = true;
+const isHost = (role: string | null) => role === "owner" || role === "admin";
+
+// May this user create events / date polls in the group?
+async function canCreateIn(groupId: string, uid: string) {
+  const r = await sql`
+    select g.create_policy, m.role from voting.groups g
+    left join voting.group_members m on m.group_id = g.id and m.user_id = ${uid}
+    where g.id = ${groupId} and g.archived_at is null`;
+  if (!r.length || !r[0].role) return { ok: false, msg: "你不是這個群組的成員" };
+  if (r[0].create_policy === "admins" && !isHost(r[0].role)) {
+    return { ok: false, msg: "這個群組只有主揪和共同主揪可以開活動" };
+  }
+  return { ok: true, msg: "" };
+}
+
 async function canManage(ev: { creator_id: string; group_id: string }, uid: string) {
   if (ev.creator_id === uid) return true;
   const role = await membership(ev.group_id, uid);
@@ -223,7 +240,8 @@ const actions: Record<string, Handler> = {
       order by e.vote_deadline asc
       limit 200`;
     const groups = await sql`
-      select g.id, g.name, g.invite_code, m.role,
+      select g.id, g.name, g.invite_code, m.role, g.create_policy,
+             (g.create_policy = 'all' or m.role in ('owner', 'admin')) as can_create,
              (select count(*) from voting.group_members x where x.group_id = g.id)::int as member_count
       from voting.groups g join voting.group_members m on m.group_id = g.id and m.user_id = ${uid}
       where g.archived_at is null
@@ -264,7 +282,7 @@ const actions: Record<string, Handler> = {
   async group(p, uid) {
     need(uid, 401, "請先登入");
     const code = str(p.code, 20, true)!;
-    const r = await sql`select id, name, invite_code, owner_id, join_policy, archived_at from voting.groups where invite_code = ${code}`;
+    const r = await sql`select id, name, invite_code, owner_id, join_policy, create_policy, archived_at from voting.groups where invite_code = ${code}`;
     need(r.length, 404, "找不到這個群組");
     const g = r[0];
     if (g.archived_at) {
@@ -274,15 +292,16 @@ const actions: Record<string, Handler> = {
     }
     const role = await membership(g.id, uid!);
     const isOwner = g.owner_id === uid;
+    const managesMembers = isOwner || (ADMIN_MANAGES_MEMBERS && role === "admin");
     const memberRows = role
       ? await sql`
           select u.id as user_id, u.display_name, u.avatar_url, m.role from voting.group_members m
           join voting.users u on u.id = m.user_id where m.group_id = ${g.id} order by m.joined_at`
       : [];
-    // Only the group owner gets member ids (needed to remove someone).
-    const members = memberRows.map((m) => (isOwner ? m : { ...m, user_id: undefined }));
+    // Only people who manage members get member ids (needed to remove someone or change roles).
+    const members = memberRows.map((m) => (managesMembers ? m : { ...m, user_id: undefined }));
     // People the owner already shares another group with, who are not in this one yet.
-    const candidates = isOwner
+    const candidates = managesMembers
       ? await sql`
           select distinct u.id as user_id, u.display_name, u.avatar_url
           from voting.group_members mine
@@ -303,7 +322,9 @@ const actions: Record<string, Handler> = {
           select slug, title, deadline, (not closed and (deadline is null or now() < deadline)) as is_open
           from voting.date_polls where group_id = ${g.id} order by created_at desc limit 30`
       : [];
-    return { group: { id: g.id, name: g.name, invite_code: g.invite_code }, archived: false, role, isOwner,
+    return { group: { id: g.id, name: g.name, invite_code: g.invite_code, create_policy: g.create_policy },
+             archived: false, role, isOwner, managesMembers,
+             canCreate: !!role && (g.create_policy === "all" || isHost(role)),
              members, candidates, events, polls };
   },
 
@@ -332,7 +353,8 @@ const actions: Record<string, Handler> = {
     const code = str(p.code, 20, true)!;
     const r = await sql`select id, owner_id from voting.groups where invite_code = ${code} and archived_at is null`;
     need(r.length, 404, "找不到這個群組");
-    need(r[0].owner_id === uid, 403, "只有建立群組的主揪可以加成員");
+    const myRole = await membership(r[0].id, uid!);
+    need(r[0].owner_id === uid || (ADMIN_MANAGES_MEMBERS && myRole === "admin"), 403, "只有主揪和共同主揪可以加成員");
     need(Array.isArray(p.userIds) && (p.userIds as unknown[]).length <= 100, 400, "格式錯誤");
     const ids = [...new Set((p.userIds as unknown[]).map((x) => str(x, 40, true)!))];
     if (!ids.length) return { added: 0 };
@@ -354,11 +376,44 @@ const actions: Record<string, Handler> = {
     const code = str(p.code, 20, true)!;
     const r = await sql`select id, owner_id from voting.groups where invite_code = ${code} and archived_at is null`;
     need(r.length, 404, "找不到這個群組");
-    need(r[0].owner_id === uid, 403, "只有建立群組的主揪可以移除成員");
+    const myRole = await membership(r[0].id, uid!);
+    const owner = r[0].owner_id === uid;
+    need(owner || (ADMIN_MANAGES_MEMBERS && myRole === "admin"), 403, "只有主揪和共同主揪可以移除成員");
     const target = str(p.userId, 40, true)!;
     need(target !== uid, 400, "不能移除自己");
+    const targetRole = await membership(r[0].id, target);
+    need(owner || targetRole === "member", 403, "共同主揪只能移除一般成員");
     const d = await sql`delete from voting.group_members where group_id = ${r[0].id} and user_id = ${target} returning 1`;
     need(d.length, 404, "這個人已經不在群組裡");
+    return { ok: true };
+  },
+
+  async setGroupSettings(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const policy = str(p.createPolicy, 10, true)!;
+    need(policy === "all" || policy === "admins", 400, "格式錯誤");
+    const r = await sql`
+      update voting.groups set create_policy = ${policy}
+      where invite_code = ${code} and owner_id = ${uid} and archived_at is null returning 1`;
+    need(r.length, 403, "只有建立群組的主揪可以改權限");
+    return { ok: true };
+  },
+
+  async setMemberRole(p, uid) {
+    need(uid, 401, "請先登入");
+    const code = str(p.code, 20, true)!;
+    const role = str(p.role, 10, true)!;
+    need(role === "admin" || role === "member", 400, "格式錯誤");
+    const r = await sql`select id, owner_id from voting.groups where invite_code = ${code} and archived_at is null`;
+    need(r.length, 404, "找不到這個群組");
+    need(r[0].owner_id === uid, 403, "只有建立群組的主揪可以指派共同主揪");
+    const target = str(p.userId, 40, true)!;
+    need(target !== uid, 400, "不能改自己的角色");
+    const u = await sql`
+      update voting.group_members set role = ${role}
+      where group_id = ${r[0].id} and user_id = ${target} and role <> 'owner' returning 1`;
+    need(u.length, 404, "這個人不在群組裡");
     return { ok: true };
   },
 
@@ -396,8 +451,8 @@ const actions: Record<string, Handler> = {
   async createEvent(p, uid) {
     need(uid, 401, "請先登入");
     const groupId = str(p.groupId, 40, true)!;
-    const role = await membership(groupId, uid!);
-    need(role, 403, "你不是這個群組的成員");
+    const perm = await canCreateIn(groupId, uid!);
+    need(perm.ok, 403, perm.msg);
     const title = str(p.title, 80, true)!;
     const deadline = time(p.voteDeadline, true)!;
     need(Date.parse(deadline) > Date.now(), 400, "截止時間必須在未來");
@@ -528,7 +583,8 @@ const actions: Record<string, Handler> = {
   async createPoll(p, uid) {
     need(uid, 401, "請先登入");
     const groupId = str(p.groupId, 40, true)!;
-    need(await membership(groupId, uid!), 403, "你不是這個群組的成員");
+    const perm = await canCreateIn(groupId, uid!);
+    need(perm.ok, 403, perm.msg);
     const title = str(p.title, 80, true)!;
     const deadline = time(p.deadline);
     need(!deadline || Date.parse(deadline) > Date.now(), 400, "截止時間必須在未來");

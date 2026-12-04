@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261203081156";
+  const BUILD = "20261204030732";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -578,7 +578,7 @@
     me = data.user;
     renderWho();
     let base = data.lastBank ? { ...data.lastBank } : {};
-    let groupId = p.get("group") || data.groups[0]?.id || "";
+    let groupId = p.get("group") || data.groups.find((g) => g.can_create !== false)?.id || "";
     if (p.get("from")) {
       const src = await api("event", { slug: p.get("from") });
       // Copy last event: shift dates by whole weeks so they land in the future
@@ -599,7 +599,7 @@
         starts_at: start, vote_deadline: dl && dl > new Date() ? dl.toISOString() : undefined };
       groupId = src.poll.group_id;
     }
-    const groups = data.groups.length ? data.groups : [];
+    const groups = data.groups.filter((g) => g.can_create !== false);
     $app.innerHTML = `
       <h1>${p.get("poll") ? "用選定的日期開活動" : p.get("from") ? "複製活動" : "開新活動"}</h1>
       <div class="card">
@@ -760,20 +760,32 @@
       <div class="card stack">
         <div class="muted small">邀請連結（貼到 LINE / IG 群組）</div>
         <div class="sharebox"><input readonly value="${esc(shareUrl(`g=${d.group.invite_code}`))}"><button class="btn small" id="copyG">複製</button></div>
-        <a class="btn line" href="?new=1&group=${esc(d.group.id)}" data-nav="new=1&group=${esc(d.group.id)}">在這個群組開活動</a>
-        <a class="btn ghost" href="?newpoll=1&group=${esc(d.group.id)}" data-nav="newpoll=1&group=${esc(d.group.id)}">在這個群組開日期投票</a>
+        ${d.canCreate ? `<a class="btn line" href="?new=1&group=${esc(d.group.id)}" data-nav="new=1&group=${esc(d.group.id)}">在這個群組開活動</a>
+        <a class="btn ghost" href="?newpoll=1&group=${esc(d.group.id)}" data-nav="newpoll=1&group=${esc(d.group.id)}">在這個群組開日期投票</a>`
+        : `<div class="muted small">這個群組只有主揪和共同主揪可以開活動。</div>`}
       </div>
       ${(d.polls || []).length ? `<h2>日期投票</h2>${d.polls.map(pollCard).join("")}` : ""}
       <h2>活動</h2>
       ${d.events.length ? d.events.map((e) => `<a class="card" href="?e=${esc(e.slug)}" data-nav="e=${esc(e.slug)}">
         <div class="row"><span class="title">${esc(e.title)}</span>${e.is_open ? `<span class="pill yes">進行中</span>` : `<span class="pill closed">已截止</span>`}</div>
         <div class="muted small">${e.starts_at ? fmt(e.starts_at) + " · " : ""}${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
-      <div class="row"><h2>成員（${d.members.length}）</h2>${d.isOwner ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
+      <div class="row"><h2>成員（${d.members.length}）</h2>${d.managesMembers ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
       <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
-        <span>${esc(m.display_name)}</span>${m.role !== "member" ? `<span class="pill" style="margin-left:auto">${m.role === "owner" ? "主揪" : "共同主揪"}</span>`
-          : d.isOwner && m.user_id ? `<button class="btn small ghost" style="margin-left:auto" data-remove="${esc(m.user_id)}" data-name="${esc(m.display_name)}">移除</button>` : ""}</li>`).join("")}</ul></div>
+        <span>${esc(m.display_name)}</span>
+        <span class="row" style="margin-left:auto;gap:6px">
+          ${m.role !== "member" ? `<span class="pill">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}
+          ${d.isOwner && m.user_id && m.role !== "owner" ? `<button class="btn small ghost" data-role="${esc(m.user_id)}" data-to="${m.role === "admin" ? "member" : "admin"}" data-name="${esc(m.display_name)}">${m.role === "admin" ? "取消共同主揪" : "設為共同主揪"}</button>` : ""}
+          ${m.user_id && m.role !== "owner" && (d.isOwner || m.role === "member") && d.managesMembers ? `<button class="btn small ghost" data-remove="${esc(m.user_id)}" data-name="${esc(m.display_name)}">移除</button>` : ""}
+        </span></li>`).join("")}</ul></div>
       <h2>群組設定</h2>
       <div class="card stack">
+        ${d.isOwner ? `
+          <label for="createPolicy" style="margin-top:0">誰可以在這個群組開活動和選日期</label>
+          <select id="createPolicy">
+            <option value="all" ${d.group.create_policy !== "admins" ? "selected" : ""}>所有成員</option>
+            <option value="admins" ${d.group.create_policy === "admins" ? "selected" : ""}>只有主揪和共同主揪</option>
+          </select>
+          <div class="muted small">共同主揪可以開活動、管理群組裡所有活動，也可以加入或移除一般成員。改名稱、刪群組、指派共同主揪只有你能做。</div>`: ""}
         ${d.isOwner ? `
           <button class="btn danger" id="delGroupBtn">刪除群組</button>
           <div id="delGroupBox" class="stack" hidden>
@@ -784,6 +796,20 @@
           </div>` : `<button class="btn ghost" id="leaveGroupBtn">退出群組</button>`}
       </div>`;
     document.getElementById("copyG").onclick = () => copy(shareUrl(`g=${d.group.invite_code}`));
+    const cp = document.getElementById("createPolicy");
+    if (cp) cp.onchange = async () => {
+      cp.disabled = true;
+      try { await api("setGroupSettings", { code, createPolicy: cp.value }); toast("已更新權限"); }
+      catch (err) { toast(err.message); }
+      cp.disabled = false;
+    };
+    $app.querySelectorAll("[data-role]").forEach((b) => (b.onclick = async () => {
+      const toAdmin = b.dataset.to === "admin";
+      if (!(await askConfirm(toAdmin ? `把「${b.dataset.name}」設為共同主揪？他可以開活動、管理所有活動和一般成員。` : `取消「${b.dataset.name}」的共同主揪？`, { ok: toAdmin ? "設為共同主揪" : "取消共同主揪" }))) return;
+      b.disabled = true;
+      try { await api("setMemberRole", { code, userId: b.dataset.role, role: b.dataset.to }); toast("已更新"); pageGroup(code); }
+      catch (err) { toast(err.message); b.disabled = false; }
+    }));
     if (d.isOwner) {
       const box = document.getElementById("renameBox"), input = document.getElementById("renameInput");
       document.getElementById("renameBtn").onclick = () => { box.hidden = !box.hidden; input.value = d.group.name; if (!box.hidden) input.focus(); };
@@ -795,6 +821,8 @@
         try { await api("renameGroup", { code, name }); toast("已更新群組名稱"); pageGroup(code); }
         catch (err) { toast(err.message); ev.target.disabled = false; }
       };
+    }
+    if (d.managesMembers) {
       $app.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
         if (!(await askConfirm(`把「${b.dataset.name}」移出群組？對方之後還是可以用邀請連結重新加入。`, { ok: "移除", danger: true }))) return;
         b.disabled = true;
@@ -861,7 +889,7 @@
     const data = await api("me");
     me = data.user;
     renderWho();
-    const groups = data.groups;
+    const groups = data.groups.filter((g) => g.can_create !== false);
     const groupId = p.get("group") || groups[0]?.id || "";
     const defaultDeadline = new Date(Date.now() + 2 * 864e5);
     defaultDeadline.setHours(22, 0, 0, 0);
