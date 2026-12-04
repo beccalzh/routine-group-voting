@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204030732";
+  const BUILD = "20261204031038";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -805,7 +805,7 @@
     };
     $app.querySelectorAll("[data-role]").forEach((b) => (b.onclick = async () => {
       const toAdmin = b.dataset.to === "admin";
-      if (!(await askConfirm(toAdmin ? `把「${b.dataset.name}」設為共同主揪？他可以開活動、管理所有活動和一般成員。` : `取消「${b.dataset.name}」的共同主揪？`, { ok: toAdmin ? "設為共同主揪" : "取消共同主揪" }))) return;
+      if (!(await askConfirm(toAdmin ? `把「${b.dataset.name}」設為共同主揪？對方可以開活動、管理所有活動和一般成員。` : `取消「${b.dataset.name}」的共同主揪？`, { ok: toAdmin ? "設為共同主揪" : "取消共同主揪" }))) return;
       b.disabled = true;
       try { await api("setMemberRole", { code, userId: b.dataset.role, role: b.dataset.to }); toast("已更新"); pageGroup(code); }
       catch (err) { toast(err.message); b.disabled = false; }
