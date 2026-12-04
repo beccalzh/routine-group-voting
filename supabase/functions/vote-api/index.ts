@@ -293,7 +293,9 @@ const actions: Record<string, Handler> = {
     const role = await membership(g.id, uid!);
     const isOwner = g.owner_id === uid;
     const managesMembers = isOwner || (ADMIN_MANAGES_MEMBERS && role === "admin");
-    const memberRows = role
+    // Only the group's 主揪 and 共同主揪 see who else is in the group; everyone else gets a count.
+    const [{ n: memberCount }] = await sql`select count(*)::int as n from voting.group_members where group_id = ${g.id}`;
+    const memberRows = managesMembers
       ? await sql`
           select u.id as user_id, u.display_name, u.avatar_url, m.role from voting.group_members m
           join voting.users u on u.id = m.user_id where m.group_id = ${g.id} order by m.joined_at`
@@ -308,7 +310,7 @@ const actions: Record<string, Handler> = {
           join voting.groups og on og.id = mine.group_id and og.archived_at is null
           join voting.group_members other on other.group_id = mine.group_id and other.user_id <> ${uid}
           join voting.users u on u.id = other.user_id
-          where mine.user_id = ${uid} and mine.group_id <> ${g.id}
+          where mine.user_id = ${uid} and mine.role in ('owner', 'admin') and mine.group_id <> ${g.id}
             and not exists (select 1 from voting.group_members x where x.group_id = ${g.id} and x.user_id = u.id)
           order by u.display_name limit 200`
       : [];
@@ -323,7 +325,7 @@ const actions: Record<string, Handler> = {
           from voting.date_polls where group_id = ${g.id} order by created_at desc limit 30`
       : [];
     return { group: { id: g.id, name: g.name, invite_code: g.invite_code, create_policy: g.create_policy },
-             archived: false, role, isOwner, managesMembers,
+             archived: false, role, isOwner, managesMembers, memberCount: role ? memberCount : 0,
              canCreate: !!role && (g.create_policy === "all" || isHost(role)),
              members, candidates, events, polls };
   },
@@ -363,7 +365,7 @@ const actions: Record<string, Handler> = {
       select distinct other.user_id from voting.group_members mine
       join voting.groups og on og.id = mine.group_id and og.archived_at is null
       join voting.group_members other on other.group_id = mine.group_id
-      where mine.user_id = ${uid} and other.user_id in ${sql(ids)}`;
+      where mine.user_id = ${uid} and mine.role in ('owner', 'admin') and other.user_id in ${sql(ids)}`;
     need(ok.length === ids.length, 400, "有成員不能直接加入，請改用邀請連結");
     for (const o of ok) {
       await sql`insert into voting.group_members (group_id, user_id) values (${r[0].id}, ${o.user_id}) on conflict do nothing`;

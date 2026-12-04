@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204035328";
+  const BUILD = "20261204043039";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -779,8 +779,8 @@
         <div class="row"><span class="title">${esc(e.title)}</span>${e.is_open ? `<span class="pill yes">進行中</span>` : `<span class="pill closed">已截止</span>`}</div>
         ${e.starts_at ? `<div class="muted small">${fmt(e.starts_at)}</div>` : ""}
         <div class="muted small">投票 ${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
-      <div class="row"><h2>成員（${d.members.length}）</h2>${d.managesMembers ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
-      <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
+      <div class="row"><h2>成員（${d.memberCount ?? d.members.length}）</h2>${d.managesMembers ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
+      ${!d.managesMembers ? `<div class="card muted small">成員名單只有主揪和共同主揪看得到。</div>` : `<div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
         <span class="mname">${esc(m.display_name)}</span>
         <span class="macts">
           ${m.role !== "member" ? `<span class="pill">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}
@@ -790,7 +790,7 @@
             if (!canRole && !canRemove) return "";
             return `<button class="btn small ghost" data-manage="${esc(m.user_id)}" data-name="${esc(m.display_name)}" data-cur="${m.role}" data-canrole="${canRole ? 1 : ""}" data-canremove="${canRemove ? 1 : ""}">管理</button>`;
           })()}
-        </span></li>`).join("")}</ul></div>
+        </span></li>`).join("")}</ul></div>`}
       <h2>群組設定</h2>
       <div class="card stack">
         ${d.isOwner ? `
