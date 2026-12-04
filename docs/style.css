@@ -141,3 +141,6 @@ input[type="date"], input[type="time"], input[type="datetime-local"] {
 input::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .sharebox input { flex: 1 1 auto; min-width: 0; width: auto; }
 .sharebox .btn { flex: none; }
+.people .mname { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.people .macts { flex: none; display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.people .macts .btn, .people .macts .pill { white-space: nowrap; }

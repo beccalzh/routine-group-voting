@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204032406";
+  const BUILD = "20261204034606";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -772,11 +772,15 @@
         <div class="muted small">投票 ${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
       <div class="row"><h2>成員（${d.members.length}）</h2>${d.managesMembers ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
       <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
-        <span>${esc(m.display_name)}</span>
-        <span class="row" style="margin-left:auto;gap:6px">
+        <span class="mname">${esc(m.display_name)}</span>
+        <span class="macts">
           ${m.role !== "member" ? `<span class="pill">${m.role === "owner" ? "主揪" : "共同主揪"}</span>` : ""}
-          ${d.isOwner && m.user_id && m.role !== "owner" ? `<button class="btn small ghost" data-role="${esc(m.user_id)}" data-to="${m.role === "admin" ? "member" : "admin"}" data-name="${esc(m.display_name)}">${m.role === "admin" ? "取消共同主揪" : "設為共同主揪"}</button>` : ""}
-          ${m.user_id && m.role !== "owner" && (d.isOwner || m.role === "member") && d.managesMembers ? `<button class="btn small ghost" data-remove="${esc(m.user_id)}" data-name="${esc(m.display_name)}">移除</button>` : ""}
+          ${(() => {
+            const canRole = d.isOwner && m.user_id && m.role !== "owner";
+            const canRemove = m.user_id && m.role !== "owner" && (d.isOwner || m.role === "member") && d.managesMembers;
+            if (!canRole && !canRemove) return "";
+            return `<button class="btn small ghost" data-manage="${esc(m.user_id)}" data-name="${esc(m.display_name)}" data-cur="${m.role}" data-canrole="${canRole ? 1 : ""}" data-canremove="${canRemove ? 1 : ""}">管理</button>`;
+          })()}
         </span></li>`).join("")}</ul></div>
       <h2>群組設定</h2>
       <div class="card stack">
@@ -804,13 +808,13 @@
       catch (err) { toast(err.message); }
       cp.disabled = false;
     };
-    $app.querySelectorAll("[data-role]").forEach((b) => (b.onclick = async () => {
+    const roleAction = async (b) => {
       const toAdmin = b.dataset.to === "admin";
       if (!(await askConfirm(toAdmin ? `把「${b.dataset.name}」設為共同主揪？對方可以開活動、管理所有活動和一般成員。` : `取消「${b.dataset.name}」的共同主揪？`, { ok: toAdmin ? "設為共同主揪" : "取消共同主揪" }))) return;
       b.disabled = true;
       try { await api("setMemberRole", { code, userId: b.dataset.role, role: b.dataset.to }); toast("已更新"); pageGroup(code); }
       catch (err) { toast(err.message); b.disabled = false; }
-    }));
+    };
     if (d.isOwner) {
       const box = document.getElementById("renameBox"), input = document.getElementById("renameInput");
       document.getElementById("renameBtn").onclick = () => { box.hidden = !box.hidden; input.value = d.group.name; if (!box.hidden) input.focus(); };
@@ -824,11 +828,25 @@
       };
     }
     if (d.managesMembers) {
-      $app.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = async () => {
+      const removeAction = async (b) => {
         if (!(await askConfirm(`把「${b.dataset.name}」移出群組？對方之後還是可以用邀請連結重新加入。`, { ok: "移除", danger: true }))) return;
         b.disabled = true;
         try { await api("removeMember", { code, userId: b.dataset.remove }); toast("已移除"); pageGroup(code); }
         catch (err) { toast(err.message); b.disabled = false; }
+      };
+      $app.querySelectorAll("[data-manage]").forEach((b) => (b.onclick = () => {
+        const id = b.dataset.manage, name = b.dataset.name, admin = b.dataset.cur === "admin";
+        const w = modal(`<p class="modal-msg"><b>${esc(name)}</b></p>
+          <div class="stack">
+            ${b.dataset.canrole ? `<button class="btn ghost" data-role="${esc(id)}" data-to="${admin ? "member" : "admin"}" data-name="${esc(name)}">${admin ? "取消共同主揪" : "設為共同主揪"}</button>` : ""}
+            ${b.dataset.canremove ? `<button class="btn danger" data-remove="${esc(id)}" data-name="${esc(name)}">移出群組</button>` : ""}
+            <button class="btn ghost" data-a="0">取消</button>
+          </div>`);
+        w.onclick = (e) => { if (e.target === w) w.remove(); };
+        w.querySelector("[data-a]").onclick = () => w.remove();
+        const r = w.querySelector("[data-role]"), x = w.querySelector("[data-remove]");
+        if (r) r.onclick = () => { w.remove(); roleAction(r); };
+        if (x) x.onclick = () => { w.remove(); removeAction(x); };
       }));
       document.getElementById("addMemberBtn").onclick = () => {
         const c = d.candidates || [];
