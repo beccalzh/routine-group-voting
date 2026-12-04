@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204031706";
+  const BUILD = "20261204032406";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -768,7 +768,8 @@
       <h2>活動</h2>
       ${d.events.length ? d.events.map((e) => `<a class="card" href="?e=${esc(e.slug)}" data-nav="e=${esc(e.slug)}">
         <div class="row"><span class="title">${esc(e.title)}</span>${e.is_open ? `<span class="pill yes">進行中</span>` : `<span class="pill closed">已截止</span>`}</div>
-        <div class="muted small">${e.starts_at ? fmt(e.starts_at) + " · " : ""}${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
+        ${e.starts_at ? `<div class="muted small">${fmt(e.starts_at)}</div>` : ""}
+        <div class="muted small">投票 ${fmt(e.vote_deadline)} 截止</div></a>`).join("") : `<div class="empty">還沒有活動</div>`}
       <div class="row"><h2>成員（${d.members.length}）</h2>${d.managesMembers ? `<button class="btn small ghost" id="addMemberBtn">＋ 加成員</button>` : ""}</div>
       <div class="card"><ul class="people">${d.members.map((m) => `<li>${m.avatar_url ? `<img src="${esc(m.avatar_url)}" alt="">` : `<span class="avatar"></span>`}
         <span>${esc(m.display_name)}</span>
@@ -881,7 +882,8 @@
       : x.voted ? `<span class="pill yes">已選</span>` : `<span class="pill yes">進行中</span>`;
     return `<a class="card" href="?d=${esc(x.slug)}" data-nav="d=${esc(x.slug)}">
       <div class="row"><span class="title">📅 ${esc(x.title)}</span>${status}</div>
-      <div class="muted small">${x.group_name ? esc(x.group_name) + " · " : ""}${x.deadline ? fmt(x.deadline) + " 截止" : "選日期中"}${x.voter_count != null ? ` · ${x.voter_count} 人已選` : ""}</div></a>`;
+      ${x.group_name ? `<div class="muted small">${esc(x.group_name)}</div>` : ""}
+      <div class="muted small">${x.deadline ? `投票 ${fmt(x.deadline)} 截止` : "選日期中"}${x.voter_count != null ? ` · ${x.voter_count} 人已選` : ""}</div></a>`;
   }
 
   async function pageNewPoll() {
