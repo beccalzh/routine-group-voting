@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204031038";
+  const BUILD = "20261204031706";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -442,7 +442,7 @@
       const coverSrc = F.coverNew ? URL.createObjectURL(F.coverNew) : !F.coverRemoved && F.cover ? F.cover.url : null;
       document.getElementById("f_cover_box").innerHTML = coverSrc
         ? `<img class="cover" src="${esc(coverSrc)}" alt="主視覺預覽">
-           <div class="row" style="gap:6px;justify-content:flex-start">
+           <div class="row" style="gap:8px;justify-content:flex-start;margin-top:10px">
              <label class="btn small ghost filepick">更換<input type="file" accept="image/*" id="f_cover_input" hidden></label>
              <button class="btn small ghost" type="button" id="f_cover_rm">移除</button></div>`
         : `<label class="btn small ghost filepick">＋ 上傳主視覺<input type="file" accept="image/*" id="f_cover_input" hidden></label>`;
