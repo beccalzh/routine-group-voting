@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261204043039";
+  const BUILD = "20261205070115";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -98,6 +98,19 @@
   const shareUrl = (q) =>
     CFG.LIFF_ID ? `https://liff.line.me/${CFG.LIFF_ID}?${q}` : `${location.origin}${location.pathname}?${q}`;
 
+  // Google Calendar "add event" link. Events have no end time, so assume 2 hours.
+  function gcalUrl(e) {
+    const t = (d) => new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+    const start = new Date(e.starts_at), end = new Date(start.getTime() + 2 * 3600e3);
+    const q = new URLSearchParams({
+      action: "TEMPLATE",
+      text: e.title,
+      dates: `${t(start)}/${t(end)}`,
+      details: `${e.description ? e.description + "\n\n" : ""}活動頁：${shareUrl(`e=${e.slug}`)}`,
+    });
+    if (e.location) q.set("location", e.location);
+    return "https://calendar.google.com/calendar/render?" + q.toString();
+  }
   // Opens LINE's own share picker (choose a friend or group), inside or outside LINE.
   function shareLine(text) {
     location.href = "https://line.me/R/share?text=" + encodeURIComponent(text);
@@ -328,6 +341,7 @@
         <h1>${esc(e.title)}</h1>
         ${e.cancelled ? `<div class="notice">這個活動已取消</div>` : ""}
         ${e.starts_at ? `<div>🗓 ${fmt(e.starts_at)}</div>` : ""}
+        ${e.starts_at && !e.cancelled ? `<a class="btn small ghost" style="margin:8px 0 4px" href="${esc(gcalUrl(e))}" target="_blank" rel="noopener">＋ 加到 Google 日曆</a>` : ""}
         ${e.location ? `<div>📍 ${esc(e.location)}</div>` : ""}
         ${e.fee_amount ? `<div>💰 每人 ${Number(e.fee_amount).toLocaleString()} 元</div>` : ""}
         ${e.capacity ? `<div>👥 名額 ${e.seats_taken} / ${e.capacity}${e.is_full ? ` <span class="pill closed">已額滿</span>` : ""}</div>` : ""}
@@ -344,6 +358,7 @@
         ${e.is_open ? `<input id="note" maxlength="100" placeholder="留言（選填），例如：會晚 30 分到" value="${esc(d.mine?.note || "")}">
         <button class="btn line" id="submitBtn" style="margin-top:10px" ${mine ? "" : "disabled"}>${mine ? "更新回覆" : "送出"}</button>` : (d.mine?.note ? `<div class="muted small">留言：${esc(d.mine.note)}</div>` : "")}
       </div>
+      ${mine && CFG.LINE_OA_ID ? `<div class="notice">之後想再看這個活動，打開 LINE 官方帳號，點下方選單的「我的活動台」就能看到你所有的活動。還沒加好友？<a href="https://line.me/R/ti/p/${encodeURIComponent(CFG.LINE_OA_ID)}">點這裡加入</a></div>` : ""}
       ${transferCard(e, d.mine)}
       <div class="card">
         <div class="stats">
