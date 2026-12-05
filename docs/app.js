@@ -36,7 +36,7 @@
   }
   const choiceLabel = { yes: "參加", no: "不參加", maybe: "可能" };
   // Build stamp (scripts/bump-version.sh). If the server has a newer build than the cached one, reload once.
-  const BUILD = "20261205070115";
+  const BUILD = "20261205153839";
   fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })
     .then((r) => (r.ok ? r.json() : null))
     .then((v) => {
@@ -134,7 +134,7 @@
     const body = await res.json().catch(() => ({ error: "連線失敗" }));
     if (res.status === 401 && action !== "login") {
       localStorage.removeItem(TOKEN_KEY);
-      await login(true);
+      if (!(await login(true))) renderLogin();
       throw new Error("請重新登入");
     }
     if (!res.ok) throw new Error(body.error || "發生錯誤");
@@ -177,17 +177,24 @@
     }
   }
   function lineLogin() {
-    rememberRoute(routeQuery(location.search) || stateQuery());
-    liff.login({ redirectUri: location.origin + location.pathname });
+    const q = routeQuery(location.search) || stateQuery();
+    rememberRoute(q);
+    // Keep the page in the redirect itself: the login may finish in another browser (e.g. the LINE app),
+    // where the saved route in localStorage is not available.
+    liff.login({ redirectUri: location.origin + location.pathname + (q ? "?" + q : "") });
   }
+  // Instagram / Facebook / Threads in-app browsers cannot hand off to the LINE app for one-tap login.
+  const SOCIAL_WEBVIEW = /Instagram|FBAN|FBAV|FB_IAB|Messenger|Barcelona|Threads/i.test(navigator.userAgent);
 
   // ---------- auth ----------
   async function login(force = false) {
     if (!force && localStorage.getItem(TOKEN_KEY)) return true;
     if (!window.liff || !CFG.LIFF_ID) return false;
     if (!liff.isLoggedIn()) {
-      lineLogin();
-      return false; // page navigates away
+      // Inside LINE the login is invisible, so do it right away. Elsewhere show our own login page first
+      // instead of jumping straight to LINE's email/password form.
+      if (liff.isInClient()) { lineLogin(); return false; }
+      return false;
     }
     const idToken = liff.getIDToken();
     if (!idToken) {
@@ -221,13 +228,18 @@
         <h1>揪團投票</h1>
         <p class="muted">主揪開活動，大家按「參加 / 不參加」，截止自動結算。</p>
       </div>
+      ${routeQuery(location.search) ? `<div class="notice">登入後會直接打開你剛剛點的頁面。</div>` : ""}
+      ${SOCIAL_WEBVIEW && CFG.LIFF_ID ? `<div class="notice">你是從 Instagram 或 Facebook 打開的，這裡沒辦法一鍵用 LINE 登入。<br>請點右上角「⋯」，選「在外部瀏覽器開啟」，或複製連結貼到 LINE 打開。</div>
+      <div class="stack" style="margin-bottom:10px"><button class="btn line" id="copyHere">複製連結</button></div>` : ""}
       <div class="stack">
-        ${CFG.LIFF_ID ? `<button class="btn line" id="loginBtn">用 LINE 登入</button>` :
+        ${CFG.LIFF_ID ? `<button class="btn ${SOCIAL_WEBVIEW ? "ghost" : "line"}" id="loginBtn">${SOCIAL_WEBVIEW ? "還是在這裡登入（要輸入 LINE 帳號密碼）" : "用 LINE 登入"}</button>` :
           `<div class="notice">網站還沒設定 LINE 登入（config.js 的 LIFF_ID）。</div>`}
         ${oa ? `<a class="btn ghost" href="${oa}">加官方帳號好友，接收截止提醒</a>` : ""}
       </div>`;
     const b = document.getElementById("loginBtn");
     if (b) b.onclick = () => lineLogin();
+    const ch = document.getElementById("copyHere");
+    if (ch) ch.onclick = () => { const q = routeQuery(location.search); copy(q ? shareUrl(q) : shareUrl("").replace(/\?$/, "")); };
   }
 
   // ---------- pages ----------
